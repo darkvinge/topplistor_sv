@@ -42,6 +42,20 @@ Vill du bara se veckans lista och vilka låtar som hittas, utan att ändra någo
 ./synka-digilistan.sh --dry-run
 ```
 
+### Grafiskt gränssnitt
+
+Det finns också en app för Linux-skrivbordet, byggd med GTK 4 och libadwaita:
+
+```sh
+./digilistan-gui.sh               # starta appen
+./digilistan-gui.sh --install     # lägg till Digilistan bland dina program
+./digilistan-gui.sh --help        # visa alla flaggor
+```
+
+Appen kan allt som flaggorna kan: välj lista och slå på radioordning, *Välj själv* (som `-i`), tvinga uppdatering och provkörning. Under synken syns varje låt med placering, förändring sedan förra veckan och hur väl sökträffen matchar. Med *Välj själv* öppnas en ruta där du väljer träff, söker på nytt eller hoppar över låten. Lista, radioordning och *Välj själv* sparas i samma `installningar.json` som `--spara` använder, så terminalen och appen har samma inställningar.
+
+Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./digilistan-gui.sh --uninstall`.
+
 ### Spara inställningar
 
 Lägg till `--spara` så sparas flaggorna i kommandot som standard. Sedan körs synken som vanligt:
@@ -152,6 +166,8 @@ Flaggan går att kombinera med `--dry-run` om du vill prova utan att ändra spel
 | --- | --- |
 | `synka-digilistan.sh` | Det enda du behöver köra. Installerar beroenden vid behov och startar synken. |
 | `digilistan.py` | Själva synken. |
+| `digilistan-gui.sh`, `digilistan-gui.py` | Det grafiska gränssnittet. |
+| `digilistan.svg` | Appens ikon. |
 | `requirements.txt` | Python-paket som behövs. |
 | `browser-profile/` | Skapas vid första körningen och innehåller din inloggning. **Dela den aldrig.** Den finns i `.gitignore`. |
 | `val.json` | Dina sparade val från `-i`. Den finns i `.gitignore`. |

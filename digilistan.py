@@ -48,6 +48,10 @@ class NetworkError(Exception):
     """En tjänst gick inte att nå."""
 
 
+class SyncError(Exception):
+    """Synken kan inte fortsätta. Meddelandet visas för användaren."""
+
+
 def sr_get(path, **params):
     try:
         response = requests.get(f"{SR_API}/{path}", params={**params, "format": "json"},
@@ -58,7 +62,7 @@ def sr_get(path, **params):
         raise NetworkError("Kunde inte hämta listan från Sveriges Radio.") from e
 
 
-def fetch_chart(chart):
+def fetch_chart(chart, ui):
     """Returnerar (sändningsdatum, [(artist, titel), ...]) med etta först, eller
     None om ingen låtlista finns.
 
@@ -72,9 +76,9 @@ def fetch_chart(chart):
         songs = sr_get("playlists/getplaylistbyepisodeid", id=episode["id"]).get("song", [])
         if songs:
             break
-        print(f"Ingen låtlista för '{episode['title']}', provar föregående avsnitt.")
+        ui.message(f"Ingen låtlista för '{episode['title']}', provar föregående avsnitt.")
     else:
-        print("Hittade ingen låtlista hos Sveriges Radio, spellistan lämnas orörd.")
+        ui.message("Hittade ingen låtlista hos Sveriges Radio, spellistan lämnas orörd.")
         return None
 
     # Listan räknas ner i sändning, så den senast spelade låten är etta.
@@ -92,11 +96,11 @@ def fetch_chart(chart):
         text = sr_get("episodes/get", id=episode["id"]).get("episode", {}).get("text")
         bubblers = find_bubblers(text, tracks, chart["bubblers"])
         if bubblers:
-            print("Hoppar över veckans bubblare: "
-                  + ", ".join(f"{a} - {t}" for a, t in bubblers))
+            ui.message("Hoppar över veckans bubblare: "
+                       + ", ".join(f"{a} - {t}" for a, t in bubblers))
             tracks = [t for t in tracks if t not in bubblers]
         else:
-            print("Kunde inte avgöra vilka som är bubblare, tar med alla låtar.")
+            ui.message("Kunde inte avgöra vilka som är bubblare, tar med alla låtar.")
     return episode_date(episode), tracks
 
 
@@ -173,18 +177,18 @@ def make_ytmusic(cookies):
     })
 
 
-def login(stale=None):
-    print("Logga in på YouTube Music i webbläsarfönstret som öppnas...")
+def login(ui, stale=None):
+    ui.message("Logga in på YouTube Music i webbläsarfönstret som öppnas...")
     cookies = read_cookies(headless=False, stale=stale)
     if cookies is None:
-        sys.exit("Ingen inloggning gjordes, avbryter.")
+        raise SyncError("Ingen inloggning gjordes, avbryter.")
     return make_ytmusic(cookies)
 
 
-def connect_ytmusic():
+def connect_ytmusic(ui):
     cookies = read_cookies(headless=True)
     if cookies is None:
-        return login()
+        return login(ui)
     yt = make_ytmusic(cookies)
     try:
         yt.get_library_playlists(limit=1)
@@ -192,7 +196,7 @@ def connect_ytmusic():
         raise
     except Exception:
         # Cookies finns men sessionen har gått ut.
-        return login(stale=login_value(cookies))
+        return login(ui, stale=login_value(cookies))
     return yt
 
 
@@ -261,9 +265,10 @@ def search_songs(yt, artist, title, query=None):
     return scored
 
 
-def choose_song(yt, artist, title, scored):
-    """Låter användaren välja bland sökträffarna. Returnerar (sökträff, matchning)
-    eller (None, 0) om låten hoppas över."""
+def choose_song(scored, search):
+    """Låter användaren välja bland sökträffarna i terminalen. search(fråga) gör
+    en ny sökning. Returnerar (sökträff, matchning) eller (None, 0) om låten
+    hoppas över."""
     indent = " " * 12
     while True:
         if scored:
@@ -278,7 +283,7 @@ def choose_song(yt, artist, title, scored):
             return None, 0
         if answer.isdigit() and 1 <= int(answer) <= len(scored):
             return scored[int(answer) - 1]
-        scored = search_songs(yt, artist, title, query=answer)
+        scored = search(answer)
 
 
 def describe(result):
@@ -341,34 +346,108 @@ def remember_chart(history, name, date, tracks):
                             encoding="utf-8")
 
 
-def print_changes(previous, tracks):
-    """Visar nya låtar, klättrare, fallare och låtar som lämnat listan."""
+def compute_changes(previous, tracks):
+    """Jämför med förra veckans lista. Returnerar None om ingen finns, annars
+    {"date", "was": [förra placeringen eller None för nya, per låt],
+    "out": [(artist, titel, förra placeringen), ...]}."""
     if previous is None:
-        print("Ingen tidigare lista sparad, förändringar visas från nästa vecka.")
-        return
+        return None
 
     def key(track):
         return f"{normalize(track[0])} - {normalize(track[1])}"
 
     was = {key(t): pos for pos, t in enumerate(previous["tracks"], 1)}
     now = {key(t) for t in tracks}
+    return {
+        "date": previous["date"],
+        "was": [was.get(key(t)) for t in tracks],
+        "out": [(a, t, was[key((a, t))]) for a, t in previous["tracks"]
+                if key((a, t)) not in now],
+    }
+
+
+def print_changes(changes, tracks):
+    """Visar nya låtar, klättrare, fallare och låtar som lämnat listan."""
+    if changes is None:
+        print("Ingen tidigare lista sparad, förändringar visas från nästa vecka.")
+        return
+
     lines = []
-    for pos, (artist, title) in enumerate(tracks, 1):
-        old = was.get(key((artist, title)))
+    for pos, ((artist, title), old) in enumerate(zip(tracks, changes["was"]), 1):
         if old is None:
             lines.append(f"    ny {pos:3}. {artist} - {title}")
         elif old != pos:
             move = f"↑{old - pos}" if old > pos else f"↓{pos - old}"
             lines.append(f"  {move:>4} {pos:3}. {artist} - {title}  (var {old})")
-    for artist, title in previous["tracks"]:
-        if key((artist, title)) not in now:
-            lines.append(f"    ut      {artist} - {title}  (var {was[key((artist, title))]})")
+    for artist, title, old in changes["out"]:
+        lines.append(f"    ut      {artist} - {title}  (var {old})")
 
     if lines:
-        print(f"Förändringar sedan {previous['date']}:")
+        print(f"Förändringar sedan {changes['date']}:")
         print("\n".join(lines))
     else:
-        print(f"Inga förändringar sedan {previous['date']}.")
+        print(f"Inga förändringar sedan {changes['date']}.")
+
+
+SUMMARY_LABELS = {"exact": "exakta träffar", "chosen": "dina val", "uncertain": "osäkra",
+                  "missing": "saknas", "skipped": "överhoppade"}
+
+
+def summary_text(counts):
+    """T.ex. "Exakta träffar: 34, dina val: 1, osäkra: 0, saknas: 0"."""
+    summary = ", ".join(f"{SUMMARY_LABELS[k]}: {n}" for k, n in counts.items()
+                        if n or k in ("exact", "uncertain", "missing"))
+    return f"{summary[0].upper()}{summary[1:]}"
+
+
+class ConsoleReporter:
+    """Visar synken i terminalen. Det grafiska gränssnittet har en egen
+    variant med samma metoder."""
+
+    def __init__(self):
+        self.charts = 0
+
+    def message(self, text):
+        print(text)
+
+    def chart_started(self, name):
+        if self.charts:
+            print()
+        self.charts += 1
+        print(f"=== {name} ===")
+
+    def chart_fetched(self, name, date, tracks, changes):
+        print(f"Sändes {date}: {len(tracks)} låtar")
+        print_changes(changes, tracks)
+
+    def begin_tracks(self, total):
+        print()
+
+    def track(self, pos, artist, title, *, saved=None, result=None, score=0, pending=False):
+        """En låt är klar, eller väntar på att användaren väljer (pending)."""
+        if saved and saved.get("skip"):
+            print(f"{pos:3}.   val  {artist} - {title}  (hoppas över)")
+        elif saved:
+            print(f"{pos:3}.   val  {artist} - {title}")
+            print(f"{'':12}-> {saved['match']}")
+        elif result is None:
+            print(f"{pos:3}.    -   {artist} - {title}  (hittades inte)")
+        else:
+            mark = "!" if score < WARN_BELOW else " "
+            print(f"{pos:3}. {mark}{score:3}%  {artist} - {title}")
+            if score < 100 and not pending:
+                print(f"{'':12}-> {describe(result)}")
+
+    def choose(self, pos, artist, title, scored, search):
+        return choose_song(scored, search)
+
+    def track_chosen(self, pos, result):
+        pass
+
+    def summary(self, counts, valj):
+        print(f"\n{summary_text(counts)}. ! = under {WARN_BELOW} %.")
+        if (counts["uncertain"] or counts["missing"]) and not valj:
+            print("Kör med -i för att själv välja bland träffarna för osäkra låtar.")
 
 
 def find_playlist(yt, name):
@@ -383,20 +462,20 @@ def find_playlist(yt, name):
     return None, None
 
 
-def sync_chart(yt, chart, args, choices):
+def sync_chart(yt, chart, args, choices, ui):
     name = chart["name"]
-    print(f"=== {name} ===")
-    fetched = fetch_chart(chart)
+    ui.chart_started(name)
+    fetched = fetch_chart(chart, ui)
     if fetched is None:
         return
     date, tracks = fetched
     # Ordningen står i beskrivningen, så att byte av ordning räknas som en ändring.
     order = ", i radioordning" if args.radioordning else ""
     description = f"{name} {date}{order} (Sveriges Radio)"
-    print(f"Sändes {date}: {len(tracks)} låtar")
 
     history = load_history()
-    print_changes(previous_chart(history, name, date), tracks)
+    ui.chart_fetched(name, date, tracks,
+                     compute_changes(previous_chart(history, name, date), tracks))
     if not args.dry_run:
         remember_chart(history, name, date, tracks)
 
@@ -411,9 +490,9 @@ def sync_chart(yt, chart, args, choices):
         same_week = (bool(playlist) and playlist.get("description") == description
                      and not args.force)
         if same_week and not (args.valj or args.glom_val):
-            print(f"Spellistan '{name}' har redan den här listan, inget att göra.")
+            ui.message(f"Spellistan '{name}' har redan den här listan, inget att göra.")
             return
-    print()
+    ui.begin_tracks(len(tracks))
 
     video_ids = []
     counts = {"exact": 0, "chosen": 0, "uncertain": 0, "missing": 0, "skipped": 0}
@@ -421,26 +500,24 @@ def sync_chart(yt, chart, args, choices):
         key = choice_key(artist, title)
         saved = choices.get(key)
         if saved:
+            ui.track(i, artist, title, saved=saved)
             if saved.get("skip"):
-                print(f"{i:3}.   val  {artist} - {title}  (hoppas över)")
                 counts["skipped"] += 1
             else:
-                print(f"{i:3}.   val  {artist} - {title}")
-                print(f"{'':12}-> {saved['match']}")
                 video_ids.append(saved["videoId"])
                 counts["chosen"] += 1
             continue
 
         scored = search_songs(yt, artist, title)
         result, score = scored[0] if scored else (None, 0)
-        if result is None:
-            print(f"{i:3}.    -   {artist} - {title}  (hittades inte)")
-        else:
-            mark = "!" if score < WARN_BELOW else " "
-            print(f"{i:3}. {mark}{score:3}%  {artist} - {title}")
+        interactive = args.valj and score < 100
+        ui.track(i, artist, title, result=result, score=score, pending=interactive)
 
-        if args.valj and score < 100:
-            result, score = choose_song(yt, artist, title, scored)
+        if interactive:
+            result, score = ui.choose(
+                i, artist, title, scored,
+                lambda query, a=artist, t=title: search_songs(yt, a, t, query=query))
+            ui.track_chosen(i, result)
             if not args.dry_run:
                 choices[key] = ({"skip": True} if result is None else
                                 {"videoId": result["videoId"], "match": describe(result)})
@@ -455,24 +532,16 @@ def sync_chart(yt, chart, args, choices):
         if result is None:
             counts["missing"] += 1
             continue
-        if score < 100:
-            print(f"{'':12}-> {describe(result)}")
         video_ids.append(result["videoId"])
         counts["exact" if score == 100 else "uncertain"] += 1
 
-    labels = {"exact": "exakta träffar", "chosen": "dina val", "uncertain": "osäkra",
-              "missing": "saknas", "skipped": "överhoppade"}
-    summary = ", ".join(f"{labels[k]}: {n}" for k, n in counts.items()
-                        if n or k in ("exact", "uncertain", "missing"))
-    print(f"\n{summary[0].upper()}{summary[1:]}. ! = under {WARN_BELOW} %.")
-    if (counts["uncertain"] or counts["missing"]) and not args.valj:
-        print("Kör med -i för att själv välja bland träffarna för osäkra låtar.")
+    ui.summary(counts, args.valj)
 
     if args.dry_run:
         return
 
     if not video_ids:
-        print("Inga låtar hittades på YouTube Music, spellistan lämnas orörd.")
+        ui.message("Inga låtar hittades på YouTube Music, spellistan lämnas orörd.")
         return
 
     if args.radioordning:
@@ -480,11 +549,11 @@ def sync_chart(yt, chart, args, choices):
         video_ids.reverse()
 
     if same_week and [t.get("videoId") for t in playlist["tracks"]] == video_ids:
-        print(f"Spellistan '{name}' har redan de här låtarna, inget att göra.")
+        ui.message(f"Spellistan '{name}' har redan de här låtarna, inget att göra.")
         return
 
     if playlist_id is None:
-        print(f"Skapar spellistan '{name}'")
+        ui.message(f"Skapar spellistan '{name}'")
         playlist_id = yt.create_playlist(name, description, privacy_status="PRIVATE")
     elif playlist["tracks"]:
         # Byt ut innehållet så att spellistan alltid speglar veckans lista.
@@ -492,7 +561,7 @@ def sync_chart(yt, chart, args, choices):
     yt.add_playlist_items(playlist_id, video_ids, duplicates=True)
     yt.edit_playlist(playlist_id, description=description)
 
-    print(f"Lade till {len(video_ids)} låtar i '{name}'.")
+    ui.message(f"Lade till {len(video_ids)} låtar i '{name}'.")
 
 
 def load_settings():
@@ -527,8 +596,11 @@ def parse_args():
     """Returnerar (flaggor, flaggor angivna på kommandoraden) med sparade
     inställningar som standardvärden."""
     # SUPPRESS gör att bara flaggor som faktiskt angavs hamnar i resultatet.
-    parser = argparse.ArgumentParser(description=__doc__,
+    parser = argparse.ArgumentParser(description=__doc__, add_help=False,
                                      argument_default=argparse.SUPPRESS)
+    parser._optionals.title = "flaggor"
+    parser.add_argument("-h", "--help", action="help",
+                        help="visa den här hjälpen och avsluta")
     on_off = argparse.BooleanOptionalAction
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--digilistan", dest="lista", action="store_const", const="digilistan",
@@ -583,33 +655,38 @@ def parse_args():
     return argparse.Namespace(**{**DEFAULTS, **saved, **flags})
 
 
-def main():
-    args = parse_args()
-    if args.valj and not sys.stdin.isatty():
-        sys.exit("--valj kräver en terminal att svara i.")
+def charts_for(lista):
+    return list(CHARTS.values()) if lista == "alla" else [CHARTS[lista]]
 
+
+def run(args, ui):
+    """Synkar listorna enligt flaggorna. Visar förloppet med ui (se
+    ConsoleReporter) och kastar SyncError om synken inte kan genomföras."""
     if args.glom_val:
         CHOICES_FILE.unlink(missing_ok=True)
-        print("Sparade val är borttagna.")
-
-    if args.lista == "alla":
-        charts = list(CHARTS.values())
-    else:
-        charts = [CHARTS[args.lista]]
+        ui.message("Sparade val är borttagna.")
 
     choices = load_choices()
     try:
         # Sökning kräver ingen inloggning, så en provkörning klarar sig utan.
-        yt = YTMusic() if args.dry_run else connect_ytmusic()
-        for n, chart in enumerate(charts):
-            if n:
-                print()
+        yt = YTMusic() if args.dry_run else connect_ytmusic(ui)
+        for chart in charts_for(args.lista):
             try:
-                sync_chart(yt, chart, args, choices)
+                sync_chart(yt, chart, args, choices, ui)
             except NetworkError as e:
-                print(f"{e} Försök igen senare.")
-    except (NetworkError, requests.RequestException, YTMusicServerError):
-        sys.exit("Kunde inte nå YouTube Music. Försök igen senare.")
+                ui.message(f"{e} Försök igen senare.")
+    except (NetworkError, requests.RequestException, YTMusicServerError) as e:
+        raise SyncError("Kunde inte nå YouTube Music. Försök igen senare.") from e
+
+
+def main():
+    args = parse_args()
+    if args.valj and not sys.stdin.isatty():
+        sys.exit("--valj kräver en terminal att svara i.")
+    try:
+        run(args, ConsoleReporter())
+    except SyncError as e:
+        sys.exit(str(e))
     except KeyboardInterrupt:
         sys.exit("\nAvbrutet.")
 

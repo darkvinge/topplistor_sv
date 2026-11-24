@@ -32,7 +32,8 @@ VENV=.venv
 if ! "$VENV/bin/python" -c "import ytmusicapi, requests, playwright" 2>/dev/null; then
     echo "Installerar det som behövs (bara första gången)..."
     rm -rf "$VENV"
-    python3 -m venv "$VENV"
+    # Med systemets paket synliga kan digilistan-gui.sh använda samma miljö.
+    python3 -m venv --system-site-packages "$VENV"
     "$VENV/bin/pip" install --quiet --upgrade pip
     "$VENV/bin/pip" install --quiet -r requirements.txt
 fi
