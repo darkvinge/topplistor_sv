@@ -2019,7 +2019,7 @@ class Window(Adw.ApplicationWindow):
             comments="Synkar Svensktoppen från Sveriges Radio och Singlar, Heatseeker "
                      "och Svenskt Topp-20 från Sverigetopplistan till spellistor på "
                      "YouTube Music.",
-            website="https://github.com/darkvinge/ytm-digilistan",
+            website="https://github.com/darkvinge/topplistor_sv",
             license_type=Gtk.License.GPL_3_0).present(self)
 
     # --- Synk -------------------------------------------------------------

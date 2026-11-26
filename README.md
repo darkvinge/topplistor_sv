@@ -24,8 +24,8 @@ Allt annat (Python-paket och en Chromium-webbläsare) installeras automatiskt f�
 ## Användning
 
 ```sh
-git clone https://github.com/darkvinge/ytm-digilistan.git
-cd ytm-digilistan
+git clone https://github.com/darkvinge/topplistor_sv.git
+cd topplistor_sv
 ./topplistor_sv.sh
 ```
 
