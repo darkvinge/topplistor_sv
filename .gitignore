@@ -6,7 +6,8 @@ __pycache__/
 browser-profile/
 browser.json
 
-# Dina egna val från -i, sparade inställningar och tidigare listor
+# Dina egna val från -i, blockerade artister, sparade inställningar och tidigare listor
 val.json
+blockerade.json
 installningar.json
 tidigare-listor.json

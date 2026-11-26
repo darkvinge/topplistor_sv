@@ -1,8 +1,18 @@
-# ytm-digilistan
+# topplistor_sv
 
-Synkar senaste [Digilistan i P3](https://www.sverigesradio.se/listprogramip3) och [Svensktoppen](https://www.sverigesradio.se/poddar/svensktoppen) från Sveriges Radio till spellistorna **Digilistan** och **Svensktoppen** på ditt YouTube Music-konto.
+Synkar veckans topplistor till varsin spellista på ditt YouTube Music-konto:
+
+| Lista | Källa | Spellista |
+| --- | --- | --- |
+| [Svensktoppen](https://www.sverigesradio.se/poddar/svensktoppen) | Sveriges Radio | **Svensktoppen** |
+| [Singlar](https://sverigetopplistan.se/chart/41) (officiella singellistan, 100 låtar) | Sverigetopplistan | **Sverigetopplistan Singlar** |
+| [Svenskt Topp-20](https://sverigetopplistan.se/chart/217) | Sverigetopplistan | **Sverigetopplistan Svenskt Topp-20** |
+| [Heatseeker](https://sverigetopplistan.se/chart/215) (populära låtar som inte är med på Singlar) | Sverigetopplistan | **Sverigetopplistan Heatseeker** |
+| [Dance](https://sverigetopplistan.se/chart/95) | Sverigetopplistan | **Sverigetopplistan Dance** |
 
 Varje körning ersätter spellistans innehåll med veckans lista, med ettan först (eller sist, se `-r` nedan). Har spellistan redan den senaste listan händer ingenting, om du inte kör med `-f` (`--force`).
+
+Projektet hette tidigare ytm-digilistan, men Digilistan i P3 lades ner efter listan den 31 oktober 2026 och är inte längre med. Sverigetopplistans album-, hårdrocks-, jazz-, klassiska, hiphop- och dansband/schlagerlistor är albumlistor och passar inte som spellistor, och Realtones finns inte längre.
 
 ## Krav
 
@@ -16,22 +26,25 @@ Allt annat (Python-paket och en Chromium-webbläsare) installeras automatiskt f�
 ```sh
 git clone https://github.com/darkvinge/ytm-digilistan.git
 cd ytm-digilistan
-./synka-digilistan.sh
+./topplistor_sv.sh
 ```
 
 Första gången öppnas ett Chromium-fönster på music.youtube.com. Logga in med ditt Google-konto. Skriptet märker själv när du är inloggad, stänger fönstret och synkar listan. Inloggningen sparas, så nästa gång körs allt i bakgrunden utan att något fönster öppnas.
 
-Utan flaggor synkas Digilistan. Välj lista så här:
+Utan flaggor synkas alla listor. Välj listor så här, och kombinera flera om du vill:
 
 ```sh
-./synka-digilistan.sh --svensktoppen   # bara Svensktoppen
-./synka-digilistan.sh --alla           # både Digilistan och Svensktoppen
+./topplistor_sv.sh --svensktoppen                # bara Svensktoppen
+./topplistor_sv.sh --singlar --svenskt-topp-20   # två av Sverigetopplistans listor
+./topplistor_sv.sh --heatseeker
 ```
 
-Vill du lyssna i samma ordning som i radio, med sista placeringen först och ettan sist, kör du med `-r` (`--radioordning`):
+Vill du ha allt i en enda spellista slår du på **Alla listor samlat** i appen, eller kör med `--samlad`. Då skapas även spellistan **Topplistor (samlad)** med alla låtar från listorna du synkar, utan dubbletter. Listornas ettor kommer först, sedan tvåorna och så vidare, så att varje listas topp kommer tidigt. Den byggs av det listorna redan har hittat, utan egna sökningar, och följer dina blockeringar, val och Singlars topp N. I appen får den samlade listan en egen flik, **Samlat**, där du ser låtarna i spellistans ordning och vilka listor varje låt finns på, till exempel *Singlar 1 · Svenskt Topp-20 1*. Där kan du spela låtar och hela spellistan, söka, blockera och välja om, precis som i de andra flikarna. Fliken räknas fram utan anrop, så den visar direkt vad en blockering gör. Spellistan spelar du också med *Spela samlade spellistan* i menyn.
+
+Vill du lyssna i samma ordning som när listan räknas ner i radio, med sista placeringen först och ettan sist, kör du med `-r` (`--radioordning`):
 
 ```sh
-./synka-digilistan.sh -r
+./topplistor_sv.sh -r
 ```
 
 Ordningen gäller tills du kör utan `-r` igen, och då vänds spellistan tillbaka. Vill du alltid ha radioordning kan du spara den (se [Spara inställningar](#spara-inställningar)).
@@ -39,37 +52,92 @@ Ordningen gäller tills du kör utan `-r` igen, och då vänds spellistan tillba
 Vill du bara se veckans lista och vilka låtar som hittas, utan att ändra något på YouTube Music:
 
 ```sh
-./synka-digilistan.sh --dry-run
+./topplistor_sv.sh --dry-run
 ```
 
 ### Grafiskt gränssnitt
 
-Det finns också en app för Linux-skrivbordet, byggd med GTK 4 och libadwaita:
+Det finns också en app för Linux-skrivbordet, **Topplistor SV**, byggd med GTK 4 och libadwaita:
 
 ```sh
-./digilistan-gui.sh               # starta appen
-./digilistan-gui.sh --install     # lägg till Digilistan bland dina program
-./digilistan-gui.sh --help        # visa alla flaggor
+./topplistor_sv_gui.sh               # starta appen
+./topplistor_sv_gui.sh --install     # lägg till Topplistor SV bland dina program
+./topplistor_sv_gui.sh --help        # visa alla flaggor
 ```
 
-Appen kan allt som flaggorna kan: välj lista och slå på radioordning, *Välj själv* (som `-i`), tvinga uppdatering och provkörning. Under synken syns varje låt med placering, förändring sedan förra veckan och hur väl sökträffen matchar. Med *Välj själv* öppnas en ruta där du väljer träff, söker på nytt eller hoppar över låten. Lista, radioordning och *Välj själv* sparas i samma `installningar.json` som `--spara` använder, så terminalen och appen har samma inställningar.
+Appen kan allt som flaggorna kan: välj listor och slå på radioordning, *Välj själv* (som `-i`), tvinga uppdatering och provkörning. Varje lista har en egen flik med knappen **Synka listan**, som synkar bara den listan oavsett reglagen i sidopanelen, och knappen **Spela spellistan**, som öppnar spellistan på YouTube Music i din webbläsare. Du söker i listan med 🔍, Ctrl+F eller genom att bara börja skriva. Varje låt har en liten omslagsbild av just den version som ligger i spellistan. Bilderna hämtas från YouTube och sparas i `~/.cache/topplistor_sv/`, så de hämtas bara en gång. Samma bilder syns i valrutan, där de gör det lättare att skilja originalet från remixer och covers. Med ▶ vid en låt lyssnar du på just den version som ligger i spellistan, eller söker efter låten om den inte har någon träff än. Varje låt syns med placering, förändring sedan förra veckan och hur väl sökträffen matchar. Med *Välj själv* öppnas en ruta där du väljer träff, söker på nytt eller hoppar över låten. Listor, radioordning och *Välj själv* sparas i samma `installningar.json` som `--spara` använder, så terminalen och appen har samma inställningar.
 
-Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./digilistan-gui.sh --uninstall`.
+Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./topplistor_sv_gui.sh --uninstall`.
+
+### Automatisk synk
+
+Slå på *Synka automatiskt* i appen, eller kör:
+
+```sh
+./topplistor_sv.sh --schemalagg      # slå på
+./topplistor_sv.sh --ta-bort-schema  # stäng av
+```
+
+Synken körs då med dina sparade inställningar (listor och radioordning) av en systemd-timer för din användare, kl. 14:00 och 20:00 varje dag när datorn är igång. Precis som med anacron körs en missad körning i efterhand. Var datorn avstängd körs synken när du loggar in, och sov den körs synken när den vaknar, inom tio minuter. Har du missat flera tider blir det bara en körning, som tar alla listor som väntas. Synken körs när du är inloggad, eftersom timern tillhör ditt konto. Är nätverket inte uppe än väntar synken upp till fem minuter på det, och annars försöker den igen vid nästa tid. När du stänger av den automatiska synken tas även systemds tidsstämpel bort, så att den inte kör direkt när du slår på den igen.
+
+De flesta körningar gör ingenting, utan att hämta något alls. Sverigetopplistan publicerar veckans listor på fredagar. Svensktoppen sänds söndagar kl. 11–13, och låtlistan är komplett först efter sändningen. En lista räknas därför som väntad först från kl. 14 den dagen, och bara tills den är synkad. Är listan inte publicerad än försöker synken igen vid nästa körning, utan att röra YouTube Music. En vanlig vecka blir det alltså bara några få hämtningar per lista.
+
+En schemalagd synk frågar aldrig och öppnar aldrig något fönster. Osäkra träffar läggs till som vanligt, och du får en skrivbordsnotis när en spellista har uppdaterats. Har inloggningen gått ut får du en notis om att öppna appen och logga in igen. Loggen från körningarna ser du med `journalctl --user -u topplistor_sv`.
+
+### Begränsa Singlar
+
+Singlar har 100 låtar. Vill du bara ha till exempel topp 40 fäller du ut *Singlar* i appens sidopanel och ändrar *Antal låtar*, eller kör:
+
+```sh
+./topplistor_sv.sh --singlar-topp 40 --spara
+```
+
+Antalet gäller låtarna i spellistan, räknat bland låtar du inte har blockerat eller hoppat över. Med två blockerade låtar bland de 40 första tas alltså låt 41 och 42 med, så att det blir 40. Förändringarna sedan förra veckan jämförs med samma placeringar. Synken söker också tio reserver under strecket, men bara säkra träffar sparas. Om du blockerar en låt med *Ändra spellistorna direkt* påslaget tar nästa reserv dess plats direkt.
+
+### Blockera artister
+
+Vill du aldrig ha med vissa artister, till exempel barnlåtar, blockerar du dem. Det gäller alla listor:
+
+```sh
+./topplistor_sv.sh --blockera "humlan djojj" --blockera babblarna
+./topplistor_sv.sh --visa-blockerade
+./topplistor_sv.sh --avblockera babblarna
+```
+
+En blockering gäller var som helst bland låtens artister, även gästartister i titeln. `humlan djojj` tar alltså både *Humlan Djojj & Josefine Götestam* och *Humlan Djojj, Staffan Götestam*. `*` står för vad som helst, till exempel `humlan*götestam`. Skiftläge och skiljetecken spelar ingen roll. Ett kort mönster kan ta fler låtar än du tänkt dig, så titta på vilka låtar som visas som blockerade.
+
+I appen döljs blockerade och överhoppade låtar bakom en tunn rad med röda **•••** och antalet, på sina platser i listan, så att numreringen stämmer med listan. Flera blockerade låtar i följd hamnar under samma •••. Klicka på raden för att visa dem och på *Dölj* för att fälla ihop dem igen. Sökningen hittar även dolda låtar.
+
+Blockerade låtar söks inte ens på YouTube Music, och i terminalen visas de så här:
+
+```
+  2.    x   Humlan Djojj & Josefine Götestam - Djurens Vaggvisa  (blockerad: humlan djojj)
+```
+
+I appen blockerar du från låtens meny (⋮) eller under **Blockerade artister…** i huvudmenyn (☰), där du också tar bort blockeringar.
+
+Vill du bara blockera en enstaka låt väljer du **Blockera låten** i låtens meny, eller kör `./topplistor_sv.sh --blockera-lat "billie jean"`. Det sparas som ett val att hoppa över låten, så det syns och kan ångras under *Visa sparade val…*.
+
+#### Ändra spellistorna direkt
+
+Med **Ändra spellistorna direkt** påslaget i appen ändras spellistorna så fort du blockerar en artist eller låt, väljer en annan låt, glömmer ett val eller tar bort en blockering. Annars sker det vid nästa synk. Synken bygger då om spellistan utan att söka, utifrån veckans lista, dina val och det sökningen hittade vid förra synken. Det tar två anrop per spellista, och ordningen blir rätt. Låtar som aldrig har sökts, till exempel efter att du slutat blockera en artist vars låtar aldrig söktes, läggs till vid nästa synk. I terminalen gör `--direkt` samma sak tillsammans med `--blockera` och `--blockera-lat`.
+
+För att kunna ändra direkt måste spellistan ha synkats med den här versionen minst en gång, så att synken vet vilken video varje låt fick. Saknas det säger appen till med knappen **Synka nu**. Den synken söker alla låtar en gång, även om listan redan är synkad, och tar med ändringen. Blockeringarna sparas i `blockerade.json`. Nästa synk uppdaterar spellistorna direkt, även om veckans lista redan är synkad.
 
 ### Spara inställningar
 
 Lägg till `--spara` så sparas flaggorna i kommandot som standard. Sedan körs synken som vanligt:
 
 ```sh
-./synka-digilistan.sh --alla -r --spara   # spara: båda listorna, i radioordning
-./synka-digilistan.sh                     # använder nu --alla -r
+./topplistor_sv.sh --svensktoppen --singlar -r --spara   # spara två listor, i radioordning
+./topplistor_sv.sh                                       # använder nu --svensktoppen --singlar -r
 ```
 
 - **Nya flaggor läggs till:** `--spara` lägger till de flaggor du anger bland de redan sparade, så du kan bygga upp inställningarna stegvis.
-- **Stänga av för en körning:** varje flagga har en motsvarighet med `--no-`, till exempel `./synka-digilistan.sh --no-radioordning`. Använd `--digilistan` för att bara synka Digilistan när `--alla` eller `--svensktoppen` är sparat.
-- **Stänga av permanent:** lägg till `--spara`, till exempel `./synka-digilistan.sh --spara --no-radioordning`.
-- **Visa inställningarna:** `./synka-digilistan.sh --visa-installningar`.
-- **Ta bort alla:** `./synka-digilistan.sh --rensa-installningar`.
+- **Stänga av för en körning:** varje flagga har en motsvarighet med `--no-`, till exempel `./topplistor_sv.sh --no-radioordning`. Anger du listor gäller de i stället för de sparade, och `--alla` synkar alla listor.
+- **Stänga av permanent:** lägg till `--spara`, till exempel `./topplistor_sv.sh --spara --no-radioordning`.
+- **Visa inställningarna:** `./topplistor_sv.sh --visa-installningar`.
+- **Ta bort alla:** `./topplistor_sv.sh --rensa-installningar`.
 
 Inställningarna sparas i `installningar.json`. Vid varje körning skrivs det ut vilka sparade inställningar som används.
 
@@ -91,17 +159,17 @@ Förändringar sedan 4 oktober 2026:
 
 Låtar som ligger kvar på samma placering visas inte. Jämförelsen gäller placeringarna på listan, så den påverkas inte av `-r` eller av låtar du har hoppat över med `-i`.
 
-Skriptet sparar listorna i `tidigare-listor.json`, så förändringarna visas från andra veckan du kör det. Kör du flera gånger samma vecka jämförs det fortfarande med förra veckan. Provkörningar med `--dry-run` visar förändringarna men sparar ingenting.
+Förra veckans lista hämtas från källan, alltså Sveriges Radios föregående avsnitt eller Sverigetopplistans sida för förra veckan. Det görs en gång per ny lista, och resultatet sparas i `tidigare-listor.json`. Förändringarna visas därför redan första gången, och de blir rätt även om du har missat att synka en vecka. Går det inte att hämta jämförs det med den sparade listan. Provkörningar med `--dry-run` visar förändringarna men sparar ingenting.
 
 För Svensktoppen är jämförelsen bara så bra som detekteringen av bubblare. En vecka där bubblarna inte gick att avgöra innehåller också bubblarna, och då kan de synas som "ut" veckan efter.
 
 ### Svensktoppens bubblare
 
-I Svensktoppen spelas också veckans tre bubblare, som inte är med på listan. Sveriges Radios låtlista skiljer inte på dem, så skriptet letar i avsnittstexten efter meningen om bubblare, till exempel *"Tomas Andersson Wij (Mina Vänner), Greczula (Love=Art) och Chris Kläfford (Ain´t Built For Leaving) är veckans bubblare."*. Hittar skriptet exakt tre låtar vars artist nämns där hoppas de över. Annars tas alla låtar med, eftersom det inte går att avgöra vilka som är bubblare. Avsnittstexten nämner inte alltid bubblarna.
+I Svensktoppen spelas också veckans tre bubblare, som inte är med på listan. Sveriges Radios låtlista skiljer inte på dem, så skriptet letar i avsnittstexterna från samma dag efter meningen om bubblare, till exempel *"Bland bubblarna märks ”Lyser Kärleken Vägen Hem” med Åsa Jinder & Lisa Nilsson liksom ”Vi Kommer Från Världen” med Lars Winnerbäck …"*. Titlarna inom citattecken jämförs först, eftersom en bubblares artist kan ha en annan låt på listan. Annars jämförs artisterna. Hittar skriptet exakt tre låtar hoppas de över. Annars tas alla låtar med, eftersom det inte går att avgöra vilka som är bubblare. Avsnittstexten nämner inte alltid bubblarna.
 
 ### Matchning
 
-Varje låt får ett matchningsvärde som visar hur väl titel och artist från Digilistan stämmer med det som hittades på YouTube Music:
+Varje låt får ett matchningsvärde som visar hur väl titel och artist från listan stämmer med det som hittades på YouTube Music:
 
 ```
  19.   95%  Miley Cyrus - Bass Persuades (Radio Edit)
@@ -114,14 +182,14 @@ Varje låt får ett matchningsvärde som visar hur väl titel och artist från D
 - **95 %**: titeln stämmer bara om man bortser från tillägg som *(Radio Edit)* eller *(Remix)*.
 - **Under 80 %**: markeras med `!`. Ofta är det fel version, till exempel originalet i stället för en version med en gästartist, men det kan också vara fel låt.
 
-Skriptet jämför de fem första sökträffarna och väljer den som matchar bäst. Gästartister i titeln, som *(feat. Zara Larsson)* eller *+ Zara Larsson*, räknas som artister.
+Skriptet söker både med och utan din inloggning och jämför de 20 första träffarna från varje sökning. Ingen av sökningarna är pålitlig ensam: inloggad saknas ibland originalet helt, och utan inloggning saknas andra låtar. Den träff som matchar bäst väljs. Gästartister i titeln, som *(feat. Zara Larsson)* eller *+ Zara Larsson*, räknas som artister. Artisterna jämförs också tillsammans utan bindeord, så *Prince And The Revolution* matchar *Prince & The Revolution* och *Florence And The Machine* matchar *Florence + The Machine*.
 
 ### Välja själv
 
-Med `-i` (eller `--valj`) får du välja själv för varje låt som inte matchar till 100 %:
+Med `-i` (eller `--valj`) får du välja själv för varje låt som inte matchar till 100 %. Du får upp till 20 träffar, bäst först:
 
 ```sh
-./synka-digilistan.sh -i
+./topplistor_sv.sh -i
 ```
 
 ```
@@ -145,32 +213,55 @@ Dina val sparas i `val.json` och används automatiskt nästa gång samma låt fi
  26.   val  Taylor Swift - I Knew It, I Knew You  (hoppas över)
 ```
 
-Vill du ändra dig tar du bort alla sparade val med `--glom-val` och kör sedan med `-i` igen:
+#### Rätta en felaktig träff
+
+Även en låt som matchar till 100 % kan bli fel, till exempel *Robyn Adele Anderson - Dancing On My Own* i stället för Robyns original. I appen väljer du **Välj annan låt…** i låtens meny (⋮). Då får du upp till 20 träffar att välja bland, utan att synka. Är du osäker på vilken version som är rätt trycker du på ▶ vid träffen. Då öppnas just den versionen på YouTube Music i din webbläsare och börjar spela, med ditt konto om du är inloggad där. Samma knapp finns i valrutan under en synk med *Välj själv*. I terminalen gör du så här:
 
 ```sh
-./synka-digilistan.sh --glom-val -i
+./topplistor_sv.sh --valj-om "dancing on my own"
 ```
+
+Du får då välja för alla låtar vars "artist - titel" innehåller texten, även om de har ett sparat val. Valet sparas som vanligt, och spellistan uppdateras direkt vid synken.
+
+Hittas inga träffar alls sparas inget när du hoppar över, utan låten söks på nytt nästa gång. Annars skulle en tillfällig miss i sökningen bli permanent.
+
+I appen ser du alla sparade val under **Visa sparade val…** i menyn. Där kan du söka, lyssna på den valda versionen (▶), ta bort enstaka val eller rensa alla. Ångra finns i notisen efteråt, om du har klickat fel. I terminalen visar du dem med `./topplistor_sv.sh --visa-val`.
+
+Vill du ändra dig om en enskild låt glömmer du valet för den. I appen gör du det från låtens meny (⋮) eller under *Visa sparade val…*:
+
+```sh
+./topplistor_sv.sh --glom-val-for "billie jean"
+```
+
+Texten jämförs med "artist - titel", så `--glom-val-for "humlan"` glömmer alla val för Humlan Djojj. Vill du börja om helt tar du bort alla sparade val med `--glom-val` och kör sedan med `-i` igen:
+
+```sh
+./topplistor_sv.sh --glom-val -i
+```
+
+Nästa synk uppdaterar spellistorna direkt när du har glömt ett val, även om veckans lista redan är synkad.
 
 Flaggan går att kombinera med `--dry-run` om du vill prova utan att ändra spellistan. Valen sparas inte vid en provkörning.
 
 ## Så fungerar det
 
-1. Hämtar låtlistan för senaste avsnittet av Digilistan eller Svensktoppen från [Sveriges Radios öppna API](https://api.sr.se/api/documentation/v2/).
+1. Hämtar veckans listor. Svensktoppen kommer från låtlistan för senaste avsnittet i [Sveriges Radios öppna API](https://api.sr.se/api/documentation/v2/). Sverigetopplistan har inget API, så skriptet läser listans webbsida på sverigetopplistan.se. Finns inte veckans lista än tas förra veckans.
 2. Startar Chromium med en egen profil (`browser-profile/`) och läser ut inloggningscookies för YouTube Music. Om du inte är inloggad visas fönstret så att du kan logga in.
-3. Söker upp varje låt på YouTube Music med [ytmusicapi](https://github.com/sigma67/ytmusicapi) och väljer den träff som matchar bäst (se [Matchning](#matchning)).
-4. Skapar spellistan **Digilistan** eller **Svensktoppen** (privat) om den inte finns och fyller den med veckans låtar.
+3. Söker upp varje låt på YouTube Music med [ytmusicapi](https://github.com/sigma67/ytmusicapi) och väljer den träff som matchar bäst (se [Matchning](#matchning)). Sökningen görs både med och utan inloggning (se [Matchning](#matchning)). En provkörning loggar inte in, men använder inloggningen om du redan är inloggad.
+4. Skapar spellistan (privat) om den inte finns och fyller den med veckans låtar.
 
 ## Filer
 
 | Fil | Beskrivning |
 | --- | --- |
-| `synka-digilistan.sh` | Det enda du behöver köra. Installerar beroenden vid behov och startar synken. |
-| `digilistan.py` | Själva synken. |
-| `digilistan-gui.sh`, `digilistan-gui.py` | Det grafiska gränssnittet. |
-| `digilistan.svg` | Appens ikon. |
+| `topplistor_sv.sh` | Det enda du behöver köra i terminalen. Installerar beroenden vid behov och startar synken. |
+| `topplistor_sv.py` | Själva synken. |
+| `topplistor_sv_gui.sh`, `topplistor_sv_gui.py` | Appen. |
+| `topplistor_sv.svg` | Appens ikon. |
 | `requirements.txt` | Python-paket som behövs. |
 | `browser-profile/` | Skapas vid första körningen och innehåller din inloggning. **Dela den aldrig.** Den finns i `.gitignore`. |
 | `val.json` | Dina sparade val från `-i`. Den finns i `.gitignore`. |
+| `blockerade.json` | Dina blockerade artister. Den finns i `.gitignore`. |
 | `installningar.json` | Dina sparade inställningar från `--spara`. Den finns i `.gitignore`. |
 | `tidigare-listor.json` | Senaste och föregående veckans listor, för att visa förändringar. Den finns i `.gitignore`. |
 
@@ -179,6 +270,7 @@ Flaggan går att kombinera med `--dry-run` om du vill prova utan att ändra spel
 - **Google säger att webbläsaren kanske inte är säker:** Google nekar ibland inloggning i webbläsare som styrs av ett skript. Prova igen senare.
 - **Logga in på ett annat konto:** ta bort mappen `browser-profile/` och kör skriptet igen.
 - **Spellistan uppdateras inte fast du har ändrat den för hand:** skriptet hoppar över listor som redan är synkade. Kör med `-f` så uppdateras spellistan ändå.
+- **"Kunde inte läsa listan från Sverigetopplistan, sidan har kanske ändrats":** skriptet läser sverigetopplistan.se:s webbsida, och har sidan fått ett nytt utseende behöver läsningen i `fetch_stl_chart` uppdateras. Svensktoppen påverkas inte.
 - **Något är trasigt med installationen:** ta bort mappen `.venv/` så installeras allt på nytt vid nästa körning.
 
 ## Licens

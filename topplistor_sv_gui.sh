@@ -3,35 +3,35 @@
 # Kör med --help för att se alla flaggor.
 #
 # Första gången installeras allt som behövs automatiskt, precis som med
-# synka-digilistan.sh.
+# topplistor_sv.sh.
 
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
 
-APP_ID=io.github.darkvinge.Digilistan
+APP_ID=io.github.darkvinge.TopplistorSV
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 DESKTOP="$DATA/applications/$APP_ID.desktop"
 ICON="$DATA/icons/hicolor/scalable/apps/$APP_ID.svg"
 
 usage() {
     cat <<USAGE
-Användning: ./digilistan-gui.sh [flagga]
+Användning: ./topplistor_sv_gui.sh [flagga]
 
-Startar Digilistan, appen som synkar Digilistan i P3 och Svensktoppen från
-Sveriges Radio till spellistor på YouTube Music. Utan flagga startas appen.
+Startar Topplistor SV, appen som synkar veckans topplistor från Sveriges Radio och
+Sverigetopplistan till spellistor på YouTube Music. Utan flagga startas appen.
 
 Flaggor:
-  --install     lägg till Digilistan bland dina program, med ikon
-  --uninstall   ta bort Digilistan från dina program igen
+  --install     lägg till Topplistor SV bland dina program, med ikon
+  --uninstall   ta bort Topplistor SV från dina program igen
   -h, --help    visa den här hjälpen
 
-Allt annat, som lista, radioordning och Välj själv, ställer du in i appen.
-Samma inställningar används av synka-digilistan.sh (se dess --help).
+Allt annat, som listor, radioordning och Välj själv, ställer du in i appen.
+Samma inställningar används av topplistor_sv.sh (se dess --help).
 USAGE
 }
 if (($# > 1)); then
-    echo "Ange högst en flagga. Kör ./digilistan-gui.sh --help för att se alla." >&2
+    echo "Ange högst en flagga. Kör ./topplistor_sv_gui.sh --help för att se alla." >&2
     exit 2
 fi
 
@@ -42,34 +42,34 @@ case "${1-}" in
         ;;
     --install)
         mkdir -p "$(dirname "$DESKTOP")" "$(dirname "$ICON")"
-        cp digilistan.svg "$ICON"
+        cp topplistor_sv.svg "$ICON"
         cat > "$DESKTOP" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Digilistan
-Comment=Synka Digilistan och Svensktoppen till YouTube Music
-Exec="$PWD/digilistan-gui.sh"
+Name=Topplistor SV
+Comment=Synka veckans topplistor till YouTube Music
+Exec="$PWD/topplistor_sv_gui.sh"
 Icon=$APP_ID
 Terminal=false
 Categories=AudioVideo;Audio;
-Keywords=P3;Svensktoppen;YouTube;Music;spellista;
+Keywords=Svensktoppen;Sverigetopplistan;topplista;YouTube;Music;spellista;
 StartupNotify=true
 DESKTOP
         gtk-update-icon-cache -q -t "$DATA/icons/hicolor" 2>/dev/null || true
         update-desktop-database -q "$DATA/applications" 2>/dev/null || true
-        echo "Digilistan finns nu bland dina program."
+        echo "Topplistor SV finns nu bland dina program."
         exit
         ;;
     --uninstall)
         rm -f "$DESKTOP" "$ICON"
-        echo "Digilistan är borttagen från dina program."
+        echo "Topplistor SV är borttagen från dina program."
         exit
         ;;
     "")
         ;;
     *)
         echo "Okänd flagga: $1" >&2
-        echo "Kör ./digilistan-gui.sh --help för att se alla flaggor." >&2
+        echo "Kör ./topplistor_sv_gui.sh --help för att se alla flaggor." >&2
         exit 2
         ;;
 esac
@@ -97,4 +97,4 @@ fi
 # Gör ingenting om webbläsaren redan är nedladdad.
 "$VENV/bin/playwright" install chromium
 
-exec "$VENV/bin/python" digilistan-gui.py
+exec "$VENV/bin/python" topplistor_sv_gui.py
