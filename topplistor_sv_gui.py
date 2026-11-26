@@ -24,9 +24,20 @@ APP_ID = dl.APP_ID
 VERSION = "1.0"
 # Inställningar som sparas i installningar.json, precis som med --spara.
 # Tvinga och provkörning gäller bara en körning i taget.
-SAVED_KEYS = ("listor", "radioordning", "valj", "direkt", "singlar_topp", "samlad")
+SAVED_KEYS = ("listor", "radioordning", "valj", "direkt", "singlar_topp", "samlad", "nya")
 # Den samlade spellistan, i samma form som en lista så att samma kod kan spela den.
-COMBINED_CHART = {"name": dl.COMBINED, "playlist": dl.COMBINED}
+# Flikar som samlar låtar från listorna du synkar. key är reglaget som slår på
+# dem, och spellistan har samma namn som name.
+COLLECTIONS = [
+    {"key": "samlad", "name": dl.COMBINED, "tab": "Samlat", "title": "Alla listor samlat",
+     "only_new": False, "update": dl.update_combined,
+     "subtitle": "{n} låtar från {names}, utan dubbletter",
+     "empty": "Synka listorna först, så samlas deras låtar här."},
+    {"key": "nya", "name": dl.NEW, "tab": "Nya", "title": "Veckans nya",
+     "only_new": True, "update": dl.update_new,
+     "subtitle": "{n} nya låtar sedan förra veckan från {names}",
+     "empty": "Inga nya låtar sedan förra veckan på listorna du synkar."},
+]
 # Listorna efter namn, som flikarna heter.
 CHARTS_BY_NAME = {chart["name"]: chart for chart in dl.CHARTS.values()}
 
@@ -62,6 +73,16 @@ CSS = """
 .badge.missing { color: var(--error-color); }
 .badge.chosen { color: var(--accent-color); }
 .skipped-row { opacity: 0.5; }
+.chip, .chip-count { min-height: 26px; padding: 0 10px; font-weight: normal; box-shadow: none;
+  background: color-mix(in srgb, currentColor 7%, transparent); }
+.chip { border-radius: 999px; }
+.chip:checked, .chip-count { color: var(--accent-color); font-weight: 600;
+  background: color-mix(in srgb, var(--accent-bg-color) 16%, transparent); }
+.chip:checked:hover, .chip-count:hover {
+  background: color-mix(in srgb, var(--accent-bg-color) 24%, transparent); }
+.chip-count { border-radius: 0 999px 999px 0; padding: 0 8px; }
+.linked .chip { border-radius: 999px 0 0 999px; }
+
 .thumb { border-radius: 6px; background: color-mix(in srgb, currentColor 8%, transparent); }
 .gap-row { min-height: 0; padding: 1px 0; }
 .gap-row .gap-dots { color: var(--error-color); font-weight: 900; letter-spacing: 1px;
@@ -194,6 +215,26 @@ def plain_row(title, subtitle=None, **props):
     if subtitle:
         row.set_subtitle(subtitle)
     return row
+
+
+def heading(text, **props):
+    label = Gtk.Label(label=text, xalign=0, **props)
+    label.add_css_class("heading")
+    return label
+
+
+def chip_box(**props):
+    """Knappar sida vid sida som radbryts när de inte får plats på en rad."""
+    return Adw.WrapBox(child_spacing=6, line_spacing=6, **props)
+
+
+def chip(label, active, on_toggled):
+    """En liten knapp för en lista: ✓ när den synkas, + när den inte gör det."""
+    button = Gtk.ToggleButton(active=active, halign=Gtk.Align.START, child=Adw.ButtonContent(
+        icon_name="object-select-symbolic" if active else "list-add-symbolic", label=label))
+    button.add_css_class("chip")
+    button.connect("toggled", lambda b: on_toggled(b.get_active()))
+    return button
 
 
 class Thumbnails:
@@ -355,6 +396,11 @@ class TrackRow(Adw.ActionRow):
         self.tail.append(self.menu)
         self.add_suffix(self.tail)
 
+    def needs_review(self):
+        """Låtar att granska: de som saknas och de som matchar osäkert."""
+        return self.state == "missing" or (self.state == "found"
+                                           and (self.score or 0) < dl.WARN_BELOW)
+
     def set_video(self, video):
         """Videon som spelas med ▶: den i spellistan, eller en sökning om den
         inte är känd."""
@@ -418,6 +464,7 @@ class TrackRow(Adw.ActionRow):
         (ändrad, söks vid nästa synk) eller stopped (synken avbröts innan du
         valde)."""
         self.state = state
+        self.score = score
         if getattr(self, "page", None):
             self.page.schedule_gaps()
         self.remove_css_class("skipped-row")
@@ -544,6 +591,8 @@ class ChartPage(Gtk.Stack):
         self.content.append(self.notes)
 
         self.query = ""
+        self.review = False     # visa bara låtar att granska
+        self.on_review_count = None
         self.expanded = set()   # placeringar vars dolda låtar visas
         self.gaps = []
         self.gaps_pending = False
@@ -566,7 +615,13 @@ class ChartPage(Gtk.Stack):
 
     def matches(self, row):
         if isinstance(row, GapRow):
-            return not self.query  # vid sökning visas träffarna, även blockerade
+            # vid sökning och granskning visas träffarna, även blockerade
+            return not self.query and not self.review
+        if self.review:
+            # Bara låtrader kan behöva granskas; t.ex. "Lämnade listan" döljs.
+            needs_review = getattr(row, "needs_review", None)
+            if not (needs_review and needs_review()):
+                return False
         if self.query:
             text = f"{row.get_title()} {row.get_subtitle()}"
             return self.query in text.casefold()
@@ -586,11 +641,26 @@ class ChartPage(Gtk.Stack):
         stämmer med spellistan."""
         if self.custom_subtitle:
             self.subtitle.set_label(self.custom_subtitle)
-            return
         hidden = sum(1 for row in self.rows.values() if row.state in HIDDEN_STATES)
+        review = sum(1 for row in self.rows.values() if row.needs_review())
+        if self.on_review_count:
+            self.on_review_count(self, review)
+        if self.custom_subtitle:
+            return
         parts = [self.subtitle_date, f"{len(self.rows) - hidden} låtar",
-                 f"{hidden} dolda" if hidden else None, self.subtitle_changes]
+                 f"{hidden} dolda" if hidden else None,
+                 f"{review} att granska" if review else None, self.subtitle_changes]
         self.subtitle.set_label(" · ".join(p for p in parts if p))
+
+    def set_review(self, review):
+        """Visar bara låtar som saknas eller matchar osäkert."""
+        self.review = review
+        self.tracks.set_placeholder(Gtk.Label(
+            label="Inget att granska i den här listan" if review
+            else "Inga låtar matchar sökningen",
+            margin_top=18, margin_bottom=18, css_classes=["dim-label"]))
+        # Samma filter som sökningen, så att även "Lämnade listan" döljs.
+        self.set_filter(self.query)
 
     def keep_scroll(self):
         """Behåller rullningen när listan ändras under dig, t.ex. när du
@@ -711,6 +781,7 @@ class ChartPage(Gtk.Stack):
                 self.out_rows.append(row)
         self.out.set_visible(bool(self.out_rows))
         self.set_filter(self.query)
+        self.update_subtitle()  # nu när raderna finns
         if note:
             self.add_note(note, "document-open-recent-symbolic")
         for text in self.pending:
@@ -1034,13 +1105,14 @@ class SavedChoicesDialog(Adw.Dialog):
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Topplistor SV",
-                         default_width=1220, default_height=900,
+                         default_width=1240, default_height=960,
                          width_request=360, height_request=400)
         self.reporter = None
         self.choice = None
         self.choices_dialog = None
         self.blocked_dialog = None
         self.live_running = self.live_dirty = False
+        self.report = {}
         self.needs_sync_toast = None
         self.current = None
         self.pulse_id = 0
@@ -1057,10 +1129,10 @@ class Window(Adw.ApplicationWindow):
         self.split.set_sidebar(self.build_sidebar())
         self.split.set_content(self.build_content())
 
-        # Ganska smalt fönster: flikarna får inte plats i huvudlisten utan att
+        # Ganska smalt fönster: flikarnas rad får inte plats utan att namnen
         # kortas, så de flyttar till en list längst ned.
-        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1180sp"))
-        bp.add_setter(self.content_header, "title-widget", Adw.WindowTitle(title="Topplistor SV"))
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1100sp"))
+        bp.add_setter(self.tab_row, "visible", False)
         bp.add_setter(self.switcher_bar, "reveal", True)
         self.add_breakpoint(bp)
         # Smalt fönster: dessutom glider inställningarna in från sidan. Den
@@ -1068,6 +1140,7 @@ class Window(Adw.ApplicationWindow):
         bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
         bp.add_setter(self.split, "collapsed", True)
         bp.add_setter(self.content_header, "title-widget", Adw.WindowTitle(title="Topplistor SV"))
+        bp.add_setter(self.tab_row, "visible", False)
         bp.add_setter(self.switcher_bar, "reveal", True)
         self.add_breakpoint(bp)
 
@@ -1082,61 +1155,52 @@ class Window(Adw.ApplicationWindow):
                                                 subtitle="Topplistor → YouTube Music"))
         view.add_top_bar(header)
 
-        # Egen rullning i stället för Adw.PreferencesPage, så att
-        # rullningslisten alltid syns och det märks att det finns mer nedåt.
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
-                       margin_top=12, margin_bottom=24, margin_start=12, margin_end=12)
-        page.add = page.append
-        group = Adw.PreferencesGroup(title="Listor")
-        for key, chart in dl.CHARTS.items():
-            if "limit" in chart:
-                group.add(self.build_limited_row(key, chart))
-                continue
-            row = Adw.SwitchRow(title=chart["name"], subtitle=dl.SOURCES[chart["source"]],
-                                active=key in self.state["listor"])
-            row.set_tooltip_text(f"Synkas till spellistan \"{chart['playlist']}\"")
-            row.connect("notify::active", lambda r, _, k=key: self.on_lista(r.get_active(), k))
-            group.add(row)
-        row = Adw.SwitchRow(title="Alla listor samlat", subtitle="Utan dubbletter",
-                            active=self.state["samlad"],
-                            tooltip_text=f"Skapa även spellistan \"{dl.COMBINED}\" med alla "
-                                         "låtar från listorna ovan, utan dubbletter. Listornas "
-                                         "ettor kommer först, sedan tvåorna och så vidare.")
-        row.connect("notify::active", self.on_switch, "samlad")
-        group.add(row)
-        page.add(group)
+        # Egen rullning, så att rullningslisten alltid syns om det inte får plats.
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                       margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
 
-        group = Adw.PreferencesGroup(title="Alternativ")
-        self.switches = {}
-        for key, title, subtitle, tooltip in [
-            ("radioordning", "Radioordning", "Ettan sist",
-             "Lägg låtarna i samma ordning som när listan räknas ner, med ettan sist"),
-            ("valj", "Välj själv", "Vid osäkra träffar",
+        # Listorna som synkas är ifyllda knappar; de andra ligger under
+        # "Ej synkat". Ett klick flyttar en lista mellan dem.
+        page.append(heading("Listor"))
+        self.synced_box = chip_box()
+        page.append(self.synced_box)
+        self.collections_heading = heading("Samlade spellistor")
+        page.append(self.collections_heading)
+        self.collections_box = chip_box()
+        page.append(self.collections_box)
+        self.unsynced = Gtk.Expander(margin_top=6)
+        self.unsynced_box = chip_box(margin_top=6)
+        self.unsynced.set_child(self.unsynced_box)
+        page.append(self.unsynced)
+        self.refresh_chips()
+
+        # Alternativen är kryssrutor på en rad var.
+        page.append(heading("Alternativ", margin_top=12))
+        for key, label, tooltip in [
+            ("valj", "Välj själv vid osäkra träffar",
              "Fråga vilken träff som är rätt när en låt inte matchar till 100 %"),
-            ("force", "Tvinga uppdatering", "Även om listan är synkad",
-             "Sök om alla låtar och skriv om spellistan, även om den redan har veckans lista"),
-            ("dry_run", "Provkörning", "Ändra inget",
-             "Visa listan och träffarna utan att ändra något på YouTube Music"),
-            ("direkt", "Ändra spellistorna direkt", "Vid blockering och omval",
+            ("direkt", "Ändra spellistorna direkt",
              "Ta bort blockerade låtar och byt till valda versioner i spellistorna direkt, "
              "utan att söka, i stället för vid nästa synk"),
+            ("radioordning", "Radioordning, ettan sist",
+             "Lägg låtarna i samma ordning som när listan räknas ner, med ettan sist"),
         ]:
-            row = Adw.SwitchRow(title=title, subtitle=subtitle, active=self.state[key],
-                                tooltip_text=tooltip)
-            row.connect("notify::active", self.on_switch, key)
-            group.add(row)
-            self.switches[key] = row
-        # Automatisk synk är sista raden bland alternativen, så att hela
-        # sidopanelen får plats utan att rulla.
+            check = Gtk.CheckButton(label=label, active=self.state[key], tooltip_text=tooltip)
+            check.connect("toggled", lambda b, k=key: self.on_switch(b, None, k))
+            page.append(check)
         times = " och ".join(t.split()[-1] for t in dl.SCHEDULE_TIMES)
-        self.schedule = Adw.SwitchRow(
-            title="Synka automatiskt",
+        self.schedule = Gtk.CheckButton(
+            label="Synka automatiskt",
             tooltip_text=f"Kollar kl. {times} när datorn är igång, med listorna ovan, men "
                          "hämtar bara när en ny lista väntas: Sverigetopplistan på fredagar "
                          "och Svensktoppen på söndagar.")
-        self.schedule_handler = self.schedule.connect("notify::active", self.on_schedule)
-        group.add(self.schedule)
-        page.add(group)
+        self.schedule_handler = self.schedule.connect(
+            "toggled", lambda b: self.on_schedule(b, None))
+        page.append(self.schedule)
+        self.schedule_next = Gtk.Label(xalign=0, margin_start=28)
+        self.schedule_next.add_css_class("dim-label")
+        self.schedule_next.add_css_class("caption")
+        page.append(self.schedule_next)
         self.update_schedule_row()
 
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
@@ -1153,8 +1217,13 @@ class Window(Adw.ApplicationWindow):
         self.status.add_css_class("dim-label")
         self.status.add_css_class("caption")
         bottom.append(self.status)
-        self.sync_button = Gtk.Button(label="Synka")
-        self.sync_button.add_css_class("pill")
+        # Tvinga uppdatering och Provkörning gäller en enda synk, så de startar
+        # en sådan direkt från knappens meny i stället för att vara reglage.
+        once = Gio.Menu()
+        once.append("Synka med tvingad uppdatering", "win.sync-force")
+        once.append("Provkör (ändra inget)", "win.sync-dry")
+        self.sync_button = Adw.SplitButton(label="Synka", menu_model=once,
+                                           dropdown_tooltip="Fler sätt att synka")
         self.sync_button.add_css_class("suggested-action")
         self.sync_button.connect("clicked", self.on_sync)
         bottom.append(self.sync_button)
@@ -1175,15 +1244,19 @@ class Window(Adw.ApplicationWindow):
             for button in (page.sync_list, page.empty_sync):
                 button.connect("clicked", lambda _, k=key: self.on_sync_one(k))
             self.pages[chart["name"]] = page
+            self.wire_page(page)
             self.stack.add_titled_with_icon(page, chart["name"], chart["name"],
                                             "view-list-ordered-symbolic")
-        # Bara text, så att alla listor får plats i huvudlisten. I ett smalt
-        # fönster visas de i stället med ikon i en list längst ned.
+        # Flikarna har en egen rad under huvudlisten, så att alla listor får
+        # plats med hela namnet. I ett smalt fönster flyttar de i stället till
+        # en list längst ned.
         switcher = Adw.InlineViewSwitcher(
             stack=self.stack, display_mode=Adw.InlineViewSwitcherDisplayMode.LABELS,
             homogeneous=False)
         switcher.add_css_class("flat")
-        header.set_title_widget(switcher)
+        self.tab_row = Gtk.Box(halign=Gtk.Align.CENTER, margin_top=2, margin_bottom=6)
+        self.tab_row.append(switcher)
+        header.set_title_widget(Adw.WindowTitle(title=""))
 
         toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
                                   tooltip_text="Inställningar")
@@ -1196,6 +1269,11 @@ class Window(Adw.ApplicationWindow):
         search_button = Gtk.ToggleButton(icon_name="system-search-symbolic",
                                          tooltip_text="Sök i listan (Ctrl+F)")
         header.pack_start(search_button)
+        self.review_button = Gtk.ToggleButton(
+            icon_name="dialog-warning-symbolic",
+            tooltip_text="Visa bara låtar som saknas eller matchar osäkert (Ctrl+U)")
+        self.review_button.connect("toggled", self.on_review)
+        header.pack_start(self.review_button)
         self.search_entry = Gtk.SearchEntry(placeholder_text="Sök artist eller låt",
                                             hexpand=True)
         self.search_entry.connect("search-changed", self.on_search_list)
@@ -1212,11 +1290,12 @@ class Window(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Visa sparade val…", "win.choices")
         menu.append("Blockerade artister…", "win.blocked")
-        menu.append("Spela samlade spellistan", "win.play-combined")
+        menu.append("Kortkommandon", "win.shortcuts")
         menu.append("Om Topplistor SV", "win.about")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Meny", primary=True))
         view.add_top_bar(header)
+        view.add_top_bar(self.tab_row)
         view.add_top_bar(self.search_bar)
 
         self.progress = Gtk.ProgressBar(visible=False)
@@ -1226,13 +1305,20 @@ class Window(Adw.ApplicationWindow):
         overlay.add_overlay(self.progress)
         view.set_content(overlay)
         self.switcher_bar = Adw.ViewSwitcherBar(stack=self.stack)
-        self.build_combined_page()
+        self.build_collection_pages()
         view.add_bottom_bar(self.switcher_bar)
 
         for name, func in (("choices", self.on_show_choices), ("blocked", self.on_show_blocked),
                            ("about", self.on_about),
                            ("search", lambda *_: self.search_bar.set_search_mode(True)),
-                           ("play-combined", lambda *_: self.on_play_playlist(COMBINED_CHART))):
+                           ("sync", lambda *_: None if self.reporter else self.on_sync()),
+                           ("review", lambda *_: self.review_button.set_active(
+                               not self.review_button.get_active())),
+                           ("shortcuts", self.on_shortcuts),
+                           ("sync-force", lambda *_: None if self.reporter else
+                            self.start_sync(self.state["listor"], force=True)),
+                           ("sync-dry", lambda *_: None if self.reporter else
+                            self.start_sync(self.state["listor"], dry_run=True))):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", func)
             self.add_action(action)
@@ -1241,58 +1327,97 @@ class Window(Adw.ApplicationWindow):
             action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             action.connect("activate", lambda _, value, f=func: f(value.get_string()))
             self.add_action(action)
+        for number in range(1, 10):
+            action = Gio.SimpleAction.new(f"tab-{number}", None)
+            action.connect("activate", lambda *_, n=number: self.on_tab(n))
+            self.add_action(action)
         for name, func in (("rematch", self.on_rematch), ("block-song", self.on_block_song)):
             action = Gio.SimpleAction.new(name, GLib.VariantType.new("(ss)"))
             action.connect("activate", lambda _, value, f=func: f(*value.unpack()))
             self.add_action(action)
         return view
 
-    def build_combined_page(self):
-        """Fliken Samlat: den samlade spellistan, som de andra listorna."""
-        page = ChartPage("Alla listor samlat")
-        page.sync_list.get_child().set_label("Synka alla")
-        page.sync_list.set_tooltip_text("Synka alla listor du synkar, och den samlade")
-        page.empty_sync.set_label("Synka alla")
-        for button in (page.sync_list, page.empty_sync):
-            button.connect("clicked", lambda *_: None if self.reporter else self.on_sync())
-        page.play_playlist.connect("clicked", lambda *_: self.on_play_playlist(COMBINED_CHART))
-        self.stack.add_titled_with_icon(page, dl.COMBINED, "Samlat", "view-list-symbolic")
-        self.pages[dl.COMBINED] = page
-        self.combined_page = page
-        self.combined_pending = False
+    def build_collection_pages(self):
+        """Flikarna Samlat och Nya: samlade spellistor som visas som de andra
+        listorna."""
+        self.collection_pages = {}
+        self.collections_pending = False
+        for collection in COLLECTIONS:
+            page = ChartPage(collection["title"])
+            page.sync_list.get_child().set_label("Synka alla")
+            page.sync_list.set_tooltip_text("Synka alla listor du synkar")
+            page.empty_sync.set_label("Synka alla")
+            for button in (page.sync_list, page.empty_sync):
+                button.connect("clicked", lambda *_: None if self.reporter else self.on_sync())
+            chart = {"name": collection["name"], "playlist": collection["name"]}
+            page.play_playlist.connect("clicked", lambda *_, c=chart: self.on_play_playlist(c))
+            self.stack.add_titled_with_icon(page, collection["name"], collection["tab"],
+                                            "view-list-symbolic")
+            self.pages[collection["name"]] = page
+            self.wire_page(page)
+            self.collection_pages[collection["key"]] = page
 
-    def show_combined(self, keep=False):
-        """Visar den samlade spellistan. Räknas fram lokalt, utan anrop, så den
-        visar direkt vad en blockering eller ett nytt val gör."""
-        self.combined_pending = False
-        page = self.combined_page
-        self.stack.get_page(page).set_visible(self.state["samlad"])
-        if not self.state["samlad"]:
-            return GLib.SOURCE_REMOVE
-        songs, names = dl.combined_songs(self.state["listor"])
-        if not songs:
-            page.show_message("Synka listorna först, så samlas deras låtar här.")
-            page.finish("Synka listorna först, så samlas deras låtar här.")
-            return GLib.SOURCE_REMOVE
-        page.show_chart(None, [(s["artist"], s["title"]) for s in songs], None, keep=keep,
-                        subtitle=f"{len(songs)} låtar från {', '.join(names)}, "
-                                 "utan dubbletter")
-        for position, song in enumerate(songs, 1):
-            row = page.rows[position]
-            row.info = " · ".join(f"{name} {pos}" for name, pos in song["sources"])
-            row.set_match(None)
-            row.set_video(song["video"])
+    def show_collections(self, keep=False):
+        """Visar Samlat och Nya. Räknas fram lokalt, utan anrop, så de visar
+        direkt vad en blockering eller ett nytt val gör."""
+        self.collections_pending = False
+        history, choices, blocked = dl.load_history(), dl.load_choices(), dl.load_blocked()
+        for collection in COLLECTIONS:
+            page = self.collection_pages[collection["key"]]
+            on = self.state[collection["key"]]
+            self.stack.get_page(page).set_visible(on)
+            if not on:
+                continue
+            songs, names = dl.combined_songs(self.state["listor"],
+                                             only_new=collection["only_new"])
+            if not songs:
+                page.show_message(collection["empty"])
+                page.finish(collection["empty"])
+                continue
+            page.show_chart(None, [(s["artist"], s["title"]) for s in songs], None, keep=keep,
+                            subtitle=collection["subtitle"].format(n=len(songs),
+                                                                   names=", ".join(names)))
+            for position, song in enumerate(songs, 1):
+                row = page.rows[position]
+                row.info = " · ".join(f"{name} {pos}" for name, pos in song["sources"])
+                matches = (history.get(song["sources"][0][0]) or {}).get("matches") or {}
+                self.restore_state(row, choices, blocked, matches)
+                if row.state is None:
+                    row.set_match(None)  # visar källraden även utan sparad matchning
+                row.set_video(song["video"])
         return GLib.SOURCE_REMOVE
 
-    def refresh_combined(self):
-        """Uppdaterar fliken Samlat, en gång per varv även vid många ändringar."""
-        if not self.combined_pending:
-            self.combined_pending = True
-            GLib.idle_add(lambda: self.show_combined(keep=True))
+    def refresh_collections(self):
+        """Uppdaterar Samlat och Nya, en gång per varv även vid många ändringar."""
+        if not self.collections_pending:
+            self.collections_pending = True
+            GLib.idle_add(lambda: self.show_collections(keep=True))
+
+    def write_collection(self, collection):
+        """Skapar eller uppdaterar en samlad spellista direkt, utan synk. Den
+        byggs av det listorna redan har hittat, så det krävs bara inloggningen
+        och två anrop, inga sökningar."""
+        if self.reporter:
+            return  # synken som pågår uppdaterar den när den är klar
+
+        def work():
+            try:
+                yt = dl.optional_login()
+                if yt is None:
+                    on_main(self.toast, f"Inte inloggad. {collection['name']} skapas vid "
+                                        "nästa synk.")
+                    return
+                message = collection["update"](yt, self.state["listor"])
+                on_main(self.toast, f"Uppdaterade {message}." if message
+                        else f"{collection['name']} är redan aktuell.")
+            except Exception as e:  # noqa: BLE001 – visa felet i stället för att tyst misslyckas
+                on_main(self.toast, f"Kunde inte uppdatera {collection['name']}: {e}")
+        threading.Thread(target=work, daemon=True).start()
 
     def load_history(self):
         self.show_saved(list(CHARTS_BY_NAME))
-        self.show_combined()
+        self.show_tabs()
+        self.show_collections()
         selected = dl.charts_for(self.state["listor"])
         if selected:
             self.stack.set_visible_child_name(selected[0]["name"])
@@ -1314,16 +1439,35 @@ class Window(Adw.ApplicationWindow):
                 for row in page.rows.values():
                     key = dl.choice_key(row.artist, row.song_title)
                     row.set_video((choices.get(key) or {}).get("videoId") or videos.get(key))
-                    blocker = dl.blocked_by(row.artist, row.song_title, blocked)
-                    choice = choices.get(dl.choice_key(row.artist, row.song_title)) or {}
-                    if blocker:
-                        row.set_state("blocked", blocker)
-                    elif choice.get("skip"):
-                        row.set_state("skipped", None)
+                    self.restore_state(row, choices, blocked, saved.get("matches") or {})
+
+    @staticmethod
+    def restore_state(row, choices, blocked, matches):
+        """Visar samma sak som efter synken: blockerad, ditt val, eller
+        matchningsvärdet och versionen som sökningen hittade."""
+        key = dl.choice_key(row.artist, row.song_title)
+        choice = choices.get(key) or {}
+        blocker = dl.blocked_by(row.artist, row.song_title, blocked)
+        if blocker:
+            row.set_state("blocked", blocker)
+        elif choice.get("skip"):
+            row.set_state("skipped", None)
+        elif choice:
+            row.set_state("chosen", choice.get("match"))
+        elif key in matches:
+            found = matches[key]
+            if found.get("match"):
+                row.set_state("found", found["match"], score=found.get("score", 0))
+            else:
+                row.set_state("missing", None)
 
     # --- Inställningar ----------------------------------------------------
 
     def on_play_playlist(self, chart):
+        collection = next((c for c in COLLECTIONS if c["name"] == chart["name"]), None)
+        if collection:
+            self.play_collection(collection)
+            return
         playlist_id = dl.saved_playlist_id(chart)
         if playlist_id:
             open_in_browser(self, dl.playlist_url(playlist_id))
@@ -1347,6 +1491,112 @@ class Window(Adw.ApplicationWindow):
                 self.toast(f"{chart['playlist']} finns inte på YouTube Music än. Synka först.")
         threading.Thread(target=work, daemon=True).start()
 
+    def play_collection(self, collection):
+        """Spelar Samlat eller Nya. Spellistan skapas om den saknas och
+        uppdateras om den är gammal, utan att söka, och öppnas sedan."""
+        chart = {"name": collection["name"], "playlist": collection["name"]}
+        self.toast(f"Förbereder {collection['name']}…")
+
+        def work():
+            try:
+                yt = dl.optional_login()
+                if yt is None:
+                    on_main(self.toast, "Inte inloggad på YouTube Music. Synka en gång för "
+                                        "att logga in.")
+                    return
+                message = collection["update"](yt, self.state["listor"])
+                on_main(done, dl.saved_playlist_id(chart), message)
+            except Exception as e:  # noqa: BLE001 – visa felet i stället för att tyst misslyckas
+                on_main(self.toast, f"Kunde inte nå YouTube Music: {e}")
+
+        def done(playlist_id, message):
+            if not playlist_id:
+                self.toast(f"Det finns inga låtar att lägga i {collection['name']} än.")
+                return
+            if message:
+                self.toast(f"Uppdaterade {message}.")
+            open_in_browser(self, dl.playlist_url(playlist_id))
+        threading.Thread(target=work, daemon=True).start()
+
+    def wire_page(self, page):
+        """Kopplar en flik till fönstret: siffran för låtar att granska, och
+        Delete och Ctrl+P för låten du står på i listan."""
+        page.on_review_count = self.on_review_count
+        keys = Gtk.ShortcutController()
+        for trigger, action in (("Delete", self.block_focused), ("<Control>p", self.play_focused)):
+            keys.add_shortcut(Gtk.Shortcut(
+                trigger=Gtk.ShortcutTrigger.parse_string(trigger),
+                action=Gtk.CallbackAction.new(lambda *_, a=action, p=page: a(p) or True)))
+        page.tracks.add_controller(keys)
+
+    def block_focused(self, page):
+        row = page.focused_row()
+        if row and row.state not in HIDDEN_STATES:
+            self.on_block_song(row.artist, row.song_title)
+
+    def play_focused(self, page):
+        row = page.focused_row()
+        if row:
+            row.on_play()
+
+    def on_review_count(self, page, count):
+        """Fliken visar hur många låtar som behöver granskas, t.ex. "Singlar (2)".
+        Siffran står i namnet, eftersom flikarnas egna märken ritas ovanpå
+        texten och trycker ihop den."""
+        stack_page = self.stack.get_page(page)
+        base = getattr(page, "tab_title", None) or stack_page.get_title()
+        page.tab_title = base
+        stack_page.set_title(f"{base} ({count})" if count else base)
+
+    def on_review(self, button):
+        for page in self.pages.values():
+            page.set_review(button.get_active())
+
+    def show_report(self, done):
+        """En kort sammanfattning efter synken, med en knapp till det som
+        behöver granskas."""
+        parts = []
+        for name, report in self.report.items():
+            bits = ([f"{report['new']} nya"] if report["new"] else []) \
+                + ([f"{report['review']} att granska"] if report["review"] else [])
+            if bits:
+                parts.append(f"{name} {' · '.join(bits)}")
+        text = f"{done} {'; '.join(parts)}." if parts else done
+        review = next((name for name, r in self.report.items() if r["review"]), None)
+        toast = Adw.Toast(title=GLib.markup_escape_text(text), timeout=8,
+                          button_label="Granska" if review else None)
+        if review:
+            def go(*_):
+                self.stack.set_visible_child_name(review)
+                self.review_button.set_active(True)
+            toast.connect("button-clicked", go)
+        self.toast_overlay().add_toast(toast)
+
+    def on_tab(self, number):
+        """Ctrl+1–9 byter till flik nummer number bland de synliga."""
+        pages = [page.get_name() for page in self.stack.get_pages() if page.get_visible()]
+        if number <= len(pages):
+            self.stack.set_visible_child_name(pages[number - 1])
+
+    def on_shortcuts(self, *_):
+        dialog = Adw.ShortcutsDialog()
+        for title, items in (
+            ("Synka och lyssna", [("Synka", "<Control>r"),
+                                  ("Spela låten du står på", "<Control>p")]),
+            ("Listor", [("Byt flik", "<Control>1...<Control>9"),
+                        ("Sök i listan", "<Control>f"),
+                        ("Visa bara låtar att granska", "<Control>u"),
+                        ("Blockera låten du står på", "Delete")]),
+            ("Programmet", [("Kortkommandon", "<Control>question"),
+                            ("Stäng fönstret", "<Control>w"),
+                            ("Avsluta", "<Control>q")]),
+        ):
+            section = Adw.ShortcutsSection(title=title)
+            for label, accel in items:
+                section.add(Adw.ShortcutsItem(title=label, accelerator=accel))
+            dialog.add(section)
+        dialog.present(self)
+
     def on_search_list(self, entry):
         for page in self.pages.values():
             page.set_filter(entry.get_text())
@@ -1360,47 +1610,107 @@ class Window(Adw.ApplicationWindow):
             else set(self.state["listor"]) - {key}
         self.state["listor"] = [k for k in dl.CHARTS if k in chosen]
         self.save_settings()
-        self.refresh_combined()
+        self.refresh_chips()
+        self.show_tabs()
+        self.refresh_collections()
         self.sync_button.set_sensitive(bool(self.state["listor"]))
         if active:
             self.stack.set_visible_child_name(dl.CHARTS[key]["name"])
 
-    def build_limited_row(self, key, chart):
-        """En lista där du väljer hur många låtar som tas med, t.ex. Singlar.
-        Raden har ett reglage som de andra och fälls ut för antalet."""
+    def show_tabs(self):
+        """Flikar visas bara för listor som synkas. Står du på en lista som
+        slutar synkas byter fönstret till den första som syns."""
+        for key, chart in dl.CHARTS.items():
+            self.stack.get_page(self.pages[chart["name"]]).set_visible(
+                key in self.state["listor"])
+        visible = [p.get_name() for p in self.stack.get_pages() if p.get_visible()]
+        if visible and self.stack.get_visible_child_name() not in visible:
+            self.stack.set_visible_child_name(visible[0])
+
+    def refresh_chips(self):
+        """Lägger listorna som synkas överst och de andra under "Ej synkat"."""
+        for box in (self.synced_box, self.collections_box, self.unsynced_box):
+            box.remove_all()
+        unsynced = 0
+        for key, chart in dl.CHARTS.items():
+            active = key in self.state["listor"]
+            widget = self.list_chip(key, chart, active)
+            (self.synced_box if active else self.unsynced_box).append(widget)
+            unsynced += not active
+        for collection in COLLECTIONS:
+            active = self.state[collection["key"]]
+            widget = chip(collection["tab"], active,
+                          lambda on, c=collection: self.later(self.on_collection, c, on))
+            widget.set_tooltip_text(f"Spellistan \"{collection['name']}\": "
+                                    f"{collection['subtitle'].format(n='alla', names='listorna')}"
+                                    .replace("alla nya", "de nya"))
+            (self.collections_box if active else self.unsynced_box).append(widget)
+            unsynced += not active
+        if not self.state["listor"]:
+            self.synced_box.append(Gtk.Label(label="Inga listor synkas", css_classes=["dim-label"]))
+        self.collections_heading.set_visible(any(self.state[c["key"]] for c in COLLECTIONS))
+        self.collections_box.set_visible(self.collections_heading.get_visible())
+        self.unsynced.set_label(f"Ej synkat ({unsynced})")
+        self.unsynced.set_visible(bool(unsynced))
+
+    def list_chip(self, key, chart, active):
+        """Knappen för en lista. Singlar har dessutom antalet låtar bredvid."""
+        button = chip(chart["name"], active, lambda on: self.later(self.on_lista, on, key))
+        button.set_tooltip_text(f"{dl.SOURCES[chart['source']]}, synkas till spellistan "
+                                f"\"{chart['playlist']}\"" if active else
+                                f"Klicka för att synka {chart['name']}")
+        if not active or "limit" not in chart:
+            return button
         setting = chart["limit"]
-        row = Adw.ExpanderRow(title=chart["name"], show_enable_switch=True,
-                              enable_expansion=key in self.state["listor"])
-        row.set_tooltip_text(f"Synkas till spellistan \"{chart['playlist']}\"")
+        count = Gtk.MenuButton(label=str(self.state.get(setting) or chart["size"]),
+                               tooltip_text=f"Hur många av listans {chart['size']} låtar "
+                                            "som tas med")
+        count.add_css_class("chip-count")
         spin = Adw.SpinRow.new_with_range(1, chart["size"], 5)
         spin.set_title("Antal låtar")
-        spin.set_subtitle(f"Av listans {chart['size']}")
+        spin.set_subtitle(f"Av listans {chart['size']}, räknat bland låtar som inte är "
+                          "blockerade")
         spin.set_value(self.state.get(setting) or chart["size"])
 
-        def subtitle():
-            count = int(spin.get_value())
-            row.set_subtitle(f"Alla {chart['size']}" if count >= chart["size"]
-                             else f"Topp {count} av {chart['size']}")
-
         def changed(*_):
-            self.state[setting] = int(spin.get_value())
+            value = int(spin.get_value())
+            self.state[setting] = value
             self.save_settings()
-            subtitle()
+            count.set_label(str(value))
         spin.connect("notify::value", changed)
-        row.connect("notify::enable-expansion",
-                    lambda r, _: self.on_lista(r.get_enable_expansion(), key))
-        row.add_row(spin)
-        subtitle()
-        return row
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, width_request=280,
+                              css_classes=["boxed-list"])
+        listbox.append(spin)
+        count.set_popover(Gtk.Popover(child=listbox))
+        linked = Gtk.Box(css_classes=["linked"], halign=Gtk.Align.START)
+        linked.append(button)
+        linked.append(count)
+        return linked
+
+    @staticmethod
+    def later(func, *args):
+        """Kör func när knappens klick är klart, eftersom knapparna byggs om."""
+        GLib.idle_add(lambda: func(*args) or GLib.SOURCE_REMOVE)
+
+    def on_collection(self, collection, on):
+        self.state[collection["key"]] = on
+        self.save_settings()
+        self.refresh_chips()
+        self.show_collections()
+        if on:
+            self.stack.set_visible_child_name(collection["name"])
+            self.write_collection(collection)
 
     def on_switch(self, row, _, key):
         self.state[key] = row.get_active()
         if key in SAVED_KEYS:
             self.save_settings()
-        if key == "samlad":
-            self.show_combined()
+        collection = next((c for c in COLLECTIONS if c["key"] == key), None)
+        if collection:
+            self.show_collections()
             if row.get_active():
-                self.stack.set_visible_child_name(dl.COMBINED)
+                self.stack.set_visible_child_name(collection["name"])
+                self.write_collection(collection)
 
     def update_blocked_rows(self):
         """Visar ändrade blockeringar i dialogen, om den är öppen."""
@@ -1415,7 +1725,7 @@ class Window(Adw.ApplicationWindow):
     def mark_blocked_rows(self):
         """Visar direkt vilka låtar som blockeras. Spellistorna ändras vid
         nästa synk."""
-        self.refresh_combined()
+        self.refresh_collections()
         blocked = dl.load_blocked()
         for page in self.pages.values():
             for row in page.rows.values():
@@ -1451,7 +1761,7 @@ class Window(Adw.ApplicationWindow):
     def changed(self, what):
         """Något som påverkar spellistorna har ändrats. Med "Ändra spellistorna
         direkt" uppdateras de nu, annars vid nästa synk."""
-        self.refresh_combined()
+        self.refresh_collections()
         if not self.state["direkt"]:
             self.toast(f"{what} Spellistorna ändras vid nästa synk.".strip())
             return
@@ -1511,7 +1821,7 @@ class Window(Adw.ApplicationWindow):
 
     def changed_quietly(self):
         """Som changed, men utan egen notis när det redan visas en (med Ångra)."""
-        self.refresh_combined()
+        self.refresh_collections()
         if self.state["direkt"] and not self.reporter:
             self.changed("")
 
@@ -1615,7 +1925,8 @@ class Window(Adw.ApplicationWindow):
         upcoming = dl.schedule_next()
         with self.schedule.handler_block(self.schedule_handler):
             self.schedule.set_active(upcoming is not None)
-        self.schedule.set_subtitle(f"Nästa koll: {dl.format_time(upcoming)}" if upcoming
+        self.schedule_next.set_visible(upcoming is not None)
+        self.schedule_next.set_label(f"Nästa koll: {dl.format_time(upcoming)}" if upcoming
                                    else "Av")
 
     def on_schedule(self, row, _):
@@ -1729,13 +2040,17 @@ class Window(Adw.ApplicationWindow):
         if not self.reporter:
             self.start_sync([key])
 
-    def start_sync(self, listor):
+    def start_sync(self, listor, force=False, dry_run=False):
+        """Startar en synk. force och dry_run gäller bara den här synken."""
         # Den samlade spellistan ska fortsätta gälla alla listor du synkar,
         # även när bara en av dem synkas nu.
-        args = argparse.Namespace(**{**self.state, "listor": listor}, schemalagd=False,
-                                  valj_om=None, samlad_listor=self.state["listor"])
+        args = argparse.Namespace(**{**self.state, "listor": listor, "force": force,
+                                     "dry_run": dry_run},
+                                  schemalagd=False, valj_om=None,
+                                  samlad_listor=self.state["listor"])
         self.set_list_buttons(False)
         self.set_choices_editable(False)
+        self.report = {}  # lista -> {"new", "review"}, för sammanfattningen
         self.reporter = reporter = GuiReporter(self)
         self.current = None
         self.options.set_sensitive(False)
@@ -1763,14 +2078,17 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def set_list_buttons(self, sensitive):
-        """"Synka listan" går inte att trycka på medan en synk pågår."""
+        """"Synka listan" och Synka-knappens meny går inte att använda medan
+        en synk pågår."""
+        for name in ("sync-force", "sync-dry"):
+            self.lookup_action(name).set_enabled(sensitive)
         for page in self.pages.values():
             page.sync_list.set_sensitive(sensitive)
             page.empty_sync.set_sensitive(sensitive)
 
     def on_finished(self, error, args):
         self.reporter = None
-        self.refresh_combined()
+        self.refresh_collections()
         self.set_list_buttons(True)
         self.set_choices_editable(True)
         self.close_choice()
@@ -1793,7 +2111,7 @@ class Window(Adw.ApplicationWindow):
         else:
             done = "Provkörningen är klar." if args.dry_run else "Synken är klar."
             self.set_status(done)
-            self.toast(done)
+            self.show_report(done)
 
     def on_message(self, text):
         self.set_status(text)
@@ -1812,6 +2130,8 @@ class Window(Adw.ApplicationWindow):
 
     def on_chart_fetched(self, name, date, tracks, changes):
         self.pages[name].show_chart(date, tracks, changes)
+        new = sum(1 for was in changes["was"] if was is None) if changes else 0
+        self.report[name] = {"new": new, "review": 0}
 
     def on_begin_tracks(self, total):
         self.total, self.done = total, 0
@@ -1839,8 +2159,11 @@ class Window(Adw.ApplicationWindow):
         self.done += 1
         if self.total:
             self.progress.set_fraction(self.done / self.total)
+            self.set_status(f"{self.current.name} · {self.done} av {self.total}")
 
     def on_summary(self, counts, valj):
+        if self.current.name in self.report:
+            self.report[self.current.name]["review"] = counts["uncertain"] + counts["missing"]
         text = dl.summary_text(counts) + "."
         if (counts["uncertain"] or counts["missing"]) and not valj:
             text += " Slå på Välj själv för att välja bland träffarna för osäkra låtar."
@@ -1910,6 +2233,11 @@ class App(Adw.Application):
         self.set_accels_for_action("app.quit", ["<Control>q"])
         self.set_accels_for_action("window.close", ["<Control>w"])
         self.set_accels_for_action("win.search", ["<Control>f"])
+        self.set_accels_for_action("win.sync", ["<Control>r"])
+        self.set_accels_for_action("win.review", ["<Control>u"])
+        self.set_accels_for_action("win.shortcuts", ["<Control>question"])
+        for number in range(1, 10):
+            self.set_accels_for_action(f"win.tab-{number}", [f"<Control>{number}"])
 
     def do_activate(self):
         win = self.get_active_window() or Window(self)

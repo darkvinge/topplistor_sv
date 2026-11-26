@@ -54,6 +54,8 @@ CHARTS = {
 SOURCES = {"sr": "Sveriges Radio", "stl": "Sverigetopplistan"}
 # Den samlade spellistan med alla låtar från listorna du synkar, utan dubbletter.
 COMBINED = "Topplistor (samlad)"
+# Spellistan med bara veckans nya låtar från listorna du synkar.
+NEW = "Topplistor (veckans nya)"
 READY_HOUR = 14
 # Med topp N söks så här många låtar under strecket i förväg, se sync_chart.
 RESERVE = 10
@@ -74,7 +76,7 @@ BLOCKED_FILE = Path(__file__).with_name("blockerade.json")
 # Flaggornas standardvärden när inget är sparat.
 DEFAULTS = {"listor": list(CHARTS), "dry_run": False, "valj": False, "glom_val": False,
             "force": False, "radioordning": False, "direkt": False, "singlar_topp": 100,
-            "samlad": False}
+            "samlad": False, "nya": False}
 YTM_URL = "https://music.youtube.com"
 LOGIN_COOKIE = "__Secure-3PAPISID"
 LOGIN_TIMEOUT = 300  # sekunder
@@ -727,7 +729,8 @@ def remember_chart(history, name, date, tracks, previous, limit=None):
     if limit:
         entry["limit"] = limit
     if saved and saved["date"] == date:
-        for key in ("synced", "fingerprint", "blocked", "videos", "reverse", "playlist_id"):
+        for key in ("synced", "fingerprint", "blocked", "videos", "reverse", "playlist_id",
+                    "matches"):
             if key in saved:
                 entry[key] = saved[key]
     if previous:
@@ -741,7 +744,8 @@ def save_history(history):
                             encoding="utf-8")
 
 
-def mark_synced(name, date, fingerprint_now, videos=None, reverse=None, playlist_id=None):
+def mark_synced(name, date, fingerprint_now, videos=None, reverse=None, playlist_id=None,
+                matches=None):
     """Spellistan har listan från date, med val och blockeringar enligt
     fingerprint_now. Då behöver en schemalagd synk inte hämta listan igen
     förrän nästa vecka, om du inte har blockerat någon artist.
@@ -760,6 +764,8 @@ def mark_synced(name, date, fingerprint_now, videos=None, reverse=None, playlist
             history[name]["reverse"] = reverse
         if playlist_id:
             history[name]["playlist_id"] = playlist_id
+        if matches is not None:
+            history[name]["matches"] = matches
         save_history(history)
 
 
@@ -982,6 +988,9 @@ def sync_chart(get_yt, chart, args, choices, ui):
     counts = {"exact": 0, "chosen": 0, "uncertain": 0, "missing": 0, "skipped": 0,
               "blocked": 0}
     found = {}  # låt -> videoId, för det sökningen hittade
+    # låt -> {"score", "match"}, så att appen kan visa matchningen även efter
+    # en omstart. score 0 och match None betyder att låten saknas.
+    matched = {}
     for i, (artist, title) in enumerate(tracks, 1):
         blocker = blocked_by(artist, title, blocked)
         if blocker:
@@ -1019,6 +1028,8 @@ def sync_chart(get_yt, chart, args, choices, ui):
                 save_choices(choices)
             if result is None:
                 counts["skipped" if remember else "missing"] += 1
+                if not remember:
+                    matched[key] = {"score": 0, "match": None}
                 continue
             video_ids.append(result["videoId"])
             counts["chosen"] += 1
@@ -1026,9 +1037,11 @@ def sync_chart(get_yt, chart, args, choices, ui):
 
         if result is None:
             counts["missing"] += 1
+            matched[key] = {"score": 0, "match": None}
             continue
         video_ids.append(result["videoId"])
         found[key] = result["videoId"]
+        matched[key] = {"score": score, "match": describe(result)}
         counts["exact" if score == 100 else "uncertain"] += 1
 
     ui.summary(counts, args.valj)
@@ -1046,6 +1059,8 @@ def sync_chart(get_yt, chart, args, choices, ui):
             scored = search_songs(clients, artist, title)
             if scored and scored[0][1] == 100:
                 found[choice_key(artist, title)] = scored[0][0]["videoId"]
+                matched[choice_key(artist, title)] = {"score": 100,
+                                                      "match": describe(scored[0][0])}
 
     if not video_ids:
         ui.message("Inga låtar hittades på YouTube Music, spellistan lämnas orörd.")
@@ -1058,7 +1073,7 @@ def sync_chart(get_yt, chart, args, choices, ui):
     if same_week and [t.get("videoId") for t in playlist["tracks"]] == video_ids:
         ui.message(f"Spellistan '{chart['playlist']}' har redan de här låtarna, inget att göra.")
         mark_synced(name, date, fingerprint(full, choices, blocked), found, args.radioordning,
-                    playlist_id)
+                    playlist_id, matched)
         return
 
     if playlist_id is None:
@@ -1071,7 +1086,7 @@ def sync_chart(get_yt, chart, args, choices, ui):
     yt.edit_playlist(playlist_id, description=description)
 
     mark_synced(name, date, fingerprint(full, choices, blocked), found, args.radioordning,
-                    playlist_id)
+                    playlist_id, matched)
     ui.message(f"Lade till {len(video_ids)} låtar i '{chart['playlist']}'.")
     ui.playlist_updated(name, len(video_ids))
 
@@ -1161,6 +1176,9 @@ def parse_args():
     parser.add_argument("--samlad", action=on_off,
                         help=f"skapa även spellistan \"{COMBINED}\" med alla låtar från "
                              "listorna du synkar, utan dubbletter")
+    parser.add_argument("--nya", action=on_off,
+                        help=f"skapa även spellistan \"{NEW}\" med låtarna som är nya sedan "
+                             "förra veckan på listorna du synkar")
     parser.add_argument("--direkt", action=on_off,
                         help="med --blockera och --blockera-lat: ta bort låtarna ur "
                              "spellistorna direkt, utan att söka, i stället för vid nästa synk")
@@ -1327,17 +1345,33 @@ def chart_songs(entry, choices, blocked):
     return songs, pending
 
 
-def combined_songs(listor):
+def new_keys(entry, choices, blocked):
+    """Låtarna som är nya på listan sedan förra veckan, räknat på de
+    placeringar som visas (med topp N). Tom om förra veckan inte är känd."""
+    tracks, previous = visible_part([tuple(t) for t in entry.get("tracks", [])],
+                                    entry.get("previous"), entry.get("limit"), choices, blocked)
+    changes = compute_changes(previous, tracks)
+    if not changes:
+        return set()
+    return {choice_key(a, t) for (a, t), was in zip(tracks, changes["was"]) if was is None}
+
+
+def combined_songs(listor, only_new=False):
     """Låtarna i den samlade spellistan, i spellistans ordning, och namnen på
     listorna de kommer från. Varje låt är {"key", "video", "artist", "title",
     "sources": [(lista, placering), ...]}. Allas ettor kommer först, sedan
-    allas tvåor, och en låt som finns på flera listor kommer med en gång."""
+    allas tvåor, och en låt som finns på flera listor kommer med en gång.
+    Med only_new bara låtar som är nya på sin lista sedan förra veckan."""
     history, choices, blocked = load_history(), load_choices(), load_blocked()
     per_chart = []
     for chart in charts_for(listor):
         entry = history.get(chart["name"]) or {}
         if entry.get("synced"):
-            per_chart.append((chart["name"], chart_songs(entry, choices, blocked)[0]))
+            songs = chart_songs(entry, choices, blocked)[0]
+            if only_new:
+                fresh = new_keys(entry, choices, blocked)
+                songs = [song for song in songs if song[0] in fresh]
+            per_chart.append((chart["name"], songs))
     songs, by_key, by_video = [], {}, {}
     for rank in range(max((len(s) for _, s in per_chart), default=0)):
         for name, chart_list in per_chart:
@@ -1360,32 +1394,55 @@ def update_combined(yt, listor):
     ettor först, sedan allas tvåor, så att varje listas topp kommer tidigt.
     Returnerar ett meddelande, eller None om inget ändrades."""
     songs, names = combined_songs(listor)
-    wanted = [song["video"] for song in songs]
-    description = f"Alla låtar från {', '.join(names)}, utan dubbletter (Topplistor SV)"
+    return write_collection(yt, COMBINED, [song["video"] for song in songs],
+                            f"Alla låtar från {', '.join(names)}, utan dubbletter "
+                            "(Topplistor SV)")
 
-    playlist_id, playlist = find_playlist(yt, COMBINED)
+
+def update_new(yt, listor):
+    """Uppdaterar spellistan "veckans nya" med låtarna som är nya sedan förra
+    veckan på listor, i samma ordning och utan dubbletter som den samlade."""
+    songs, names = combined_songs(listor, only_new=True)
+    return write_collection(yt, NEW, [song["video"] for song in songs],
+                            f"Nya låtar sedan förra veckan från {', '.join(names)} "
+                            "(Topplistor SV)")
+
+
+def update_collections(yt, settings, listor=None):
+    """Uppdaterar den samlade spellistan och veckans nya, om de är påslagna.
+    Returnerar meddelandena."""
+    listor = listor or settings.get("listor", DEFAULTS["listor"])
+    get = settings.get if isinstance(settings, dict) else lambda k: getattr(settings, k, False)
+    updates = [(get("samlad"), update_combined), (get("nya"), update_new)]
+    return [m for on, update in updates if on for m in [update(yt, listor)] if m]
+
+
+def write_collection(yt, name, wanted, description):
+    """Skriver om en samlad spellista om innehållet har ändrats. Returnerar
+    ett meddelande, eller None om inget ändrades."""
+    playlist_id, playlist = find_playlist(yt, name)
     if playlist_id is None:
         if not wanted:
             return None
-        playlist_id = yt.create_playlist(COMBINED, description, privacy_status="PRIVATE")
+        playlist_id = yt.create_playlist(name, description, privacy_status="PRIVATE")
         playlist = {"tracks": [], "description": None}
     current = [t.get("videoId") for t in playlist["tracks"]]
     if current == wanted and playlist.get("description") == description:
-        save_combined_id(playlist_id)
+        save_collection_id(name, playlist_id)
         return None
     if playlist["tracks"]:
         yt.remove_playlist_items(playlist_id, playlist["tracks"])
     if wanted:
         yt.add_playlist_items(playlist_id, wanted, duplicates=True)
     yt.edit_playlist(playlist_id, description=description)
-    save_combined_id(playlist_id)
-    return f"{COMBINED}: {len(wanted)} låtar"
+    save_collection_id(name, playlist_id)
+    return f"{name}: {len(wanted)} {'låt' if len(wanted) == 1 else 'låtar'}"
 
 
-def save_combined_id(playlist_id):
+def save_collection_id(name, playlist_id):
     history = load_history()
-    if (history.get(COMBINED) or {}).get("playlist_id") != playlist_id:
-        history[COMBINED] = {"playlist_id": playlist_id}
+    if (history.get(name) or {}).get("playlist_id") != playlist_id:
+        history[name] = {"playlist_id": playlist_id}
         save_history(history)
 
 
@@ -1444,11 +1501,7 @@ def update_playlists(yt):
                 continue
             if message:
                 messages.append(message)
-    settings = load_settings()
-    if settings.get("samlad"):
-        message = update_combined(yt, settings.get("listor", DEFAULTS["listor"]))
-        if message:
-            messages.append(message)
+    messages += update_collections(yt, load_settings())
     return messages, needs_sync
 
 
@@ -1583,12 +1636,12 @@ def run(args, ui):
                 sync_chart(get_yt, chart, args, choices, ui)
             except NetworkError as e:
                 ui.message(f"{e} Försök igen senare.")
-        if getattr(args, "samlad", False) and not args.dry_run:
-            # Den samlade spellistan gäller alla listor du synkar, även när bara
+        if (getattr(args, "samlad", False) or getattr(args, "nya", False)) \
+                and not args.dry_run:
+            # De samlade spellistorna gäller alla listor du synkar, även när bara
             # en av dem synkas nu (samlad_listor sätts av appens "Synka listan").
-            message = update_combined(get_yt(), getattr(args, "samlad_listor", None)
-                                      or args.listor)
-            if message:
+            for message in update_collections(
+                    get_yt(), args, getattr(args, "samlad_listor", None) or args.listor):
                 ui.message(f"Uppdaterade {message}.")
     except (NetworkError, requests.RequestException, YTMusicServerError) as e:
         raise SyncError("Kunde inte nå YouTube Music. Försök igen senare.") from e
@@ -1602,6 +1655,13 @@ class ScheduledReporter(ConsoleReporter):
         super().__init__()
         self.updated = []
         self.uncertain = 0
+        self.new = set()  # en låt som är ny på flera listor räknas en gång
+
+    def chart_fetched(self, name, date, tracks, changes):
+        super().chart_fetched(name, date, tracks, changes)
+        if changes:
+            self.new |= {choice_key(a, t) for (a, t), was in zip(tracks, changes["was"])
+                         if was is None}
 
     def summary(self, counts, valj):
         super().summary(counts, valj)
@@ -1628,6 +1688,10 @@ def run_scheduled(args):
         sys.exit(1)
     if ui.updated:
         body = "\n".join(ui.updated)
+        if ui.new:
+            count = len(ui.new)
+            body = (f"{count} {'ny låt' if count == 1 else 'nya låtar'} den här veckan.\n"
+                    + body)
         if ui.uncertain:
             body += (f"\n{ui.uncertain} låtar matchade osäkert. Öppna Topplistor SV och "
                      "synka med Välj själv för att välja dem.")
