@@ -460,16 +460,33 @@ def search_songs(clients, artist, title, query=None):
     Vi söker både med och utan inloggning, eftersom ingen av dem är pålitlig
     ensam: inloggad saknas ibland originalet helt (t.ex. Billie Jean med
     Michael Jackson) och utan inloggning saknas andra (t.ex. Dancing On My
-    Own med Robyn). Varje sökning ger 20 träffar i ett anrop."""
+    Own med Robyn). Varje sökning ger 20 träffar i ett anrop.
+
+    Blir bästa träffen svag och låten har flera artister söks det också på
+    varje artist för sig med titeln. Ett felstavat namn kan annars stjälpa
+    hela sökningen, som "Sissel Kyrkjebö" (rätt är Kyrkjebø) på
+    Sverigetopplistan."""
     results, seen = [], set()
-    for yt in clients:
-        for r in yt.search(query or f"{artist} {title}", filter="songs", limit=SEARCH_RESULTS):
-            if r.get("videoId") and r["videoId"] not in seen:
-                seen.add(r["videoId"])
-                results.append(r)
-    scored = [(r, round(100 * match_score(artist, title, r))) for r in results]
-    # sort() är stabil, så YouTubes ordning avgör vid lika värde.
-    scored.sort(key=lambda rs: rs[1], reverse=True)
+
+    def search(q):
+        for yt in clients:
+            for r in yt.search(q, filter="songs", limit=SEARCH_RESULTS):
+                if r.get("videoId") and r["videoId"] not in seen:
+                    seen.add(r["videoId"])
+                    results.append(r)
+        scored = [(r, round(100 * match_score(artist, title, r))) for r in results]
+        # sort() är stabil, så YouTubes ordning avgör vid lika värde.
+        scored.sort(key=lambda rs: rs[1], reverse=True)
+        return scored
+
+    scored = search(query or f"{artist} {title}")
+    if query is None:
+        bare_title, guests = split_title(title)
+        artists = list(dict.fromkeys(split_artists(artist) + guests))
+        for one in artists if len(artists) > 1 else []:
+            if scored and scored[0][1] >= WARN_BELOW:
+                break
+            scored = search(f"{one} {bare_title}")
     return scored[:SEARCH_RESULTS]
 
 
