@@ -837,7 +837,10 @@ class ChoiceDialog(Adw.Dialog):
         self.artist.add_css_class("dim-label")
         box.append(self.artist)
 
-        self.search = Gtk.SearchEntry(placeholder_text="Sök på YouTube Music")
+        self.search = Gtk.SearchEntry(
+            placeholder_text="Sök på YouTube Music eller klistra in en länk",
+            tooltip_text="Hittar du inte rätt låt kan du klistra in en länk till den, "
+                         "från Dela på YouTube Music, och trycka Enter.")
         self.search.connect("activate", self.on_search)
         box.append(self.search)
 
@@ -869,7 +872,8 @@ class ChoiceDialog(Adw.Dialog):
         box.append(frame)
         hint = Gtk.Label(xalign=0, wrap=True,
                          label="Valet sparas och används automatiskt nästa gång låten "
-                               "finns på listan.")
+                               "finns på listan. Hittar du inte rätt låt kan du klistra "
+                               "in en länk från Dela på YouTube Music i sökfältet.")
         hint.add_css_class("dim-label")
         hint.add_css_class("caption")
         box.append(hint)
@@ -918,7 +922,10 @@ class ChoiceDialog(Adw.Dialog):
             self.results.append(row)
         self.selected = 0
         self.set_busy(False)
+        link = dl.video_id_from(self.search.get_text())
         self.count.set_label(
+            ("Låten från länken." if candidates else
+             "Hittade ingen låt på YouTube Music med den länken.") if link else
             "Inga träffar. Prova att söka på något annat." if not candidates else
             "1 träff" if len(candidates) == 1 else
             f"{len(candidates)} träffar, bäst först"

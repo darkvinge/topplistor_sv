@@ -21,6 +21,7 @@ from datetime import date as Date
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import requests
 from playwright.sync_api import Error as PlaywrightError
@@ -473,6 +474,44 @@ def optional_login():
         return _login
 
 
+def video_id_from(text):
+    """videoId ur en länk till en låt på YouTube Music eller YouTube, som den
+    du får med Dela, till exempel
+    https://music.youtube.com/watch?v=eQEmTzYaiG0&si=srwFl1-U5z79TDuP, eller
+    None om texten inte är en sådan länk."""
+    text = text.strip()
+    if " " in text:
+        return None
+    url = urlparse(text if "://" in text else "https://" + text)
+    host = (url.hostname or "").removeprefix("www.").removeprefix("m.")
+    if url.scheme not in ("http", "https"):
+        return None
+    if host == "youtu.be":
+        video = url.path.strip("/")
+    elif host in ("youtube.com", "music.youtube.com"):
+        video = parse_qs(url.query).get("v", [""])[0]
+    else:
+        return None
+    return video if re.fullmatch(r"[\w-]{11}", video) else None
+
+
+def song_from_link(clients, artist, title, video):
+    """Låten som en inklistrad länk pekar på, som en sökträff med matchning."""
+    track = None
+    for yt in clients:
+        try:
+            tracks = yt.get_watch_playlist(videoId=video, limit=1).get("tracks") or []
+        except YTMusicServerError:
+            # Länken pekar inte på någon låt som finns, eller inte för den här klienten.
+            continue
+        if tracks and tracks[0].get("videoId") == video:
+            track = tracks[0]
+            break
+    if track is None:
+        return []
+    return [(track, round(100 * match_score(artist, title, track)))]
+
+
 def search_songs(clients, artist, title, query=None):
     """Söker med alla clients och returnerar [(sökträff, matchning 0–100), ...]
     med bästa matchningen först, högst SEARCH_RESULTS stycken.
@@ -485,7 +524,13 @@ def search_songs(clients, artist, title, query=None):
     Blir bästa träffen svag och låten har flera artister söks det också på
     varje artist för sig med titeln. Ett felstavat namn kan annars stjälpa
     hela sökningen, som "Sissel Kyrkjebö" (rätt är Kyrkjebø) på
-    Sverigetopplistan."""
+    Sverigetopplistan.
+
+    Är query en länk till en låt, som den du får med Dela på YouTube Music,
+    blir just den låten enda träffen."""
+    video = video_id_from(query) if query else None
+    if video:
+        return song_from_link(clients, artist, title, video)
     results, seen = [], set()
 
     def search(q):
@@ -523,7 +568,8 @@ def choose_song(scored, search):
                 print(f"{indent}{n}. {score:3}%  {describe(result)}")
         else:
             print(f"{indent}Inga träffar.")
-        answer = input(f"{indent}Välj [Enter = 1, s = hoppa över, annat = sök på nytt]: ").strip()
+        answer = input(f"{indent}Välj [Enter = 1, s = hoppa över, annat = sök på nytt "
+                       "eller klistra in en länk]: ").strip()
         if not answer:
             return (*scored[0], True) if scored else (None, 0, False)
         if answer.lower() == "s":

@@ -203,13 +203,14 @@ Med `-i` (eller `--valj`) får du välja själv för varje låt som inte matchar
             1.  95%  Miley Cyrus - Bass Persuades
             2.  76%  Miley Cyrus - Bass Persuades Remixx
             3.  33%  Miley Cyrus - Maybe You're Right
-            Välj [Enter = 1, s = hoppa över, annat = sök på nytt]:
+            Välj [Enter = 1, s = hoppa över, annat = sök på nytt eller klistra in en länk]:
 ```
 
 - **Enter** tar förslaget.
 - **En siffra** väljer en annan träff.
 - **`s`** hoppar över låten, så att den inte kommer med i spellistan.
 - **Annan text** gör en ny sökning, till exempel om rätt version inte finns bland träffarna.
+- **En länk** till låten väljer just den, om sökningen inte hittar rätt. Använd *Dela* → *Kopiera länk* på YouTube Music, till exempel `https://music.youtube.com/watch?v=eQEmTzYaiG0&si=…`. Länkar från youtube.com och youtu.be fungerar också.
 
 Dina val sparas i `val.json` och används automatiskt nästa gång samma låt finns på listan, så du behöver bara välja en gång per låt. Sådana låtar visas med `val` i stället för ett matchningsvärde:
 
@@ -221,7 +222,7 @@ Dina val sparas i `val.json` och används automatiskt nästa gång samma låt fi
 
 #### Rätta en felaktig träff
 
-Även en låt som matchar till 100 % kan bli fel, till exempel *Robyn Adele Anderson - Dancing On My Own* i stället för Robyns original. I appen väljer du **Välj annan låt…** i låtens meny (⋮). Då får du upp till 20 träffar att välja bland, utan att synka. Är du osäker på vilken version som är rätt trycker du på ▶ vid träffen. Då öppnas just den versionen på YouTube Music i din webbläsare och börjar spela, med ditt konto om du är inloggad där. Samma knapp finns i valrutan under en synk med *Välj själv*. I terminalen gör du så här:
+Även en låt som matchar till 100 % kan bli fel, till exempel *Robyn Adele Anderson - Dancing On My Own* i stället för Robyns original. I appen väljer du **Välj annan låt…** i låtens meny (⋮). Då får du upp till 20 träffar att välja bland, utan att synka. Är du osäker på vilken version som är rätt trycker du på ▶ vid träffen. Då öppnas just den versionen på YouTube Music i din webbläsare och börjar spela, med ditt konto om du är inloggad där. Samma knapp finns i valrutan under en synk med *Välj själv*. Hittar sökningen inte rätt låt alls klistrar du in en länk till den i sökfältet och trycker Enter. Använd *Dela* → *Kopiera länk* på YouTube Music. I terminalen gör du så här:
 
 ```sh
 ./topplistor_sv.sh --valj-om "dancing on my own"
