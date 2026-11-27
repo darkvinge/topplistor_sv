@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import date as Date
 from datetime import datetime, timedelta
@@ -212,6 +213,11 @@ def fetch_stl_chart(chart, ui):
     return None
 
 
+# Sverigetopplistans id för låtarna, (lista, år, vecka) -> {låt: id}, för
+# statistiken. Sparas bara för listor som fanns.
+_stl_ids = {}
+
+
 def stl_tracks(chart_id, year, week):
     """[(artist, titel), ...] för en vecka, eller en tom lista om veckans
     lista inte finns än."""
@@ -232,13 +238,47 @@ def stl_tracks(chart_id, year, week):
     def text(fragment):
         return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
 
-    tracks = []
+    tracks, ids = [], {}
     for item in page.split('<li class="charts-list__item')[1:]:
         title = re.search(r'<h2 class="title"[^>]*>(.*?)</h2>', item, re.S)
         artist = re.search(r'<p class="artist[^"]*">(.*?)</p>', item, re.S)
         if title and artist:
-            tracks.append((nice_case(text(artist.group(1))), nice_case(text(title.group(1)))))
+            track = (nice_case(text(artist.group(1))), nice_case(text(title.group(1))))
+            tracks.append(track)
+            sart = re.search(r'data-sart="(\d+)"', item)
+            if sart:
+                ids[choice_key(*track)] = sart.group(1)
+    if tracks:
+        _stl_ids[(chart_id, year, week)] = ids
     return tracks
+
+
+STL_STATS_URL = "https://sverigetopplistan.se/wp-admin/admin-ajax.php"
+
+
+def stl_song_stats(chart_id, year, week, sart):
+    """Sverigetopplistans statistik för en låt: {"weeks", "peak", "first"},
+    eller None om den inte gick att läsa. Samma uppgifter som under
+    Statistik på webbsidan."""
+    try:
+        response = requests.post(STL_STATS_URL, timeout=30,
+                                 headers={"User-Agent": "topplistor_sv"},
+                                 data={"action": "preload_item", "liid": chart_id,
+                                       "sart": sart, "dspy": year, "dspp": week,
+                                       "search": ""})
+        response.raise_for_status()
+    except requests.RequestException:
+        return None
+    page = html.unescape(re.sub(r"<[^>]+>", " ", response.text))
+    weeks = re.search(r"(\d+)\s+Veckor på listan", page)
+    peak = re.search(r"(\d+)\s+Högsta placering", page)
+    first = re.search(r"Första placering:\s*Vecka\s+(\d+),\s*\d+\s+\w+\s+(\d{4})", page)
+    if not weeks:
+        return None
+    # En låt på sin första vecka har ingen högsta placering eller första
+    # placering än. Då fyller chart_stats i veckans.
+    return {"weeks": int(weeks.group(1)), "peak": int(peak.group(1)) if peak else None,
+            "first": f"vecka {first.group(1)} {first.group(2)}" if first else None}
 
 
 def nice_case(text):
@@ -945,13 +985,139 @@ def remember_chart(history, name, date, tracks, previous, limit=None):
         entry["limit"] = limit
     if saved and saved["date"] == date:
         for key in ("synced", "fingerprint", "blocked", "videos", "reverse", "playlist_id",
-                    "matches"):
+                    "matches", "stats", "stats_date"):
             if key in saved:
                 entry[key] = saved[key]
     if previous:
         entry["previous"] = previous
     history[name] = entry
     save_history(history)
+
+
+STATS_WEEKS_BACK = 52  # så långt bakåt Svensktoppens statistik räknas första gången
+
+
+class _Quiet:
+    def message(self, text):
+        pass
+
+
+def chart_stats(chart, date, tracks, previous, old_entry):
+    """Statistik för veckans låtar: {låt: {"weeks", "peak", "first"}}, med
+    antal veckor på listan, högsta placering och första veckan.
+
+    Har förra veckans statistik sparats räknas den upp: en låt som låg på
+    förra veckans lista får en vecka till och kanske en ny högsta placering.
+    Bara övriga låtar behöver hämtas. Sverigetopplistan har statistiken för
+    varje låt. Sveriges Radio har den inte, så för Svensktoppen räknas den
+    fram ur tidigare veckors listor, som veckor i rad på listan."""
+    keys = [choice_key(a, t) for a, t in tracks]
+    old = old_entry.get("stats") or {}
+    same_week = old_entry.get("stats_date") == date
+    on_previous = {choice_key(a, t) for a, t in (previous or {}).get("tracks", [])}
+    counted = bool(previous) and old_entry.get("stats_date") == previous["date"]
+    stats, missing = {}, []
+    for pos, key in enumerate(keys, 1):
+        if same_week and key in old:
+            # Samma vecka igen: bara låtar som inte fick någon statistik hämtas.
+            stats[key] = old[key]
+        elif counted and key in old and key in on_previous:
+            was = old[key]
+            stats[key] = {**was, "weeks": was["weeks"] + 1, "peak": min(was["peak"], pos)}
+        elif counted and key not in on_previous and chart["source"] == "sr":
+            stats[key] = {"weeks": 1, "peak": pos, "first": date}
+        else:
+            missing.append((pos, key))
+    if not missing:
+        return stats
+    if chart["source"] == "stl":
+        _, week, year = date.split()
+        ids = _stl_ids.get((chart["chart_id"], int(year), int(week)))
+        if ids is None:
+            stl_tracks(chart["chart_id"], int(year), int(week))
+            ids = _stl_ids.get((chart["chart_id"], int(year), int(week)), {})
+        wanted = [(pos, key, ids[key]) for pos, key in missing if key in ids]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            found = pool.map(lambda item: (item[0], item[1], stl_song_stats(
+                chart["chart_id"], int(year), int(week), item[2])), wanted)
+            for pos, key, value in found:
+                if value:
+                    stats[key] = {**value, "peak": min(value["peak"] or pos, pos),
+                                  "first": value["first"] or date}
+    else:
+        stats.update(sr_backfill(chart, date, tracks, missing))
+    return stats
+
+
+def sr_backfill(chart, date, tracks, missing):
+    """Räknar fram veckor i rad på Svensktoppen för låtarna i missing,
+    [(placering, låt), ...], genom att gå bakåt bland tidigare veckors listor
+    tills ingen av dem finns kvar."""
+    stats = {key: {"weeks": 1, "peak": pos, "first": date} for pos, key in missing}
+    still = set(stats)
+    episodes = sr_get("episodes/index", programid=chart["program_id"],
+                      size=STATS_WEEKS_BACK * 2).get("episodes", [])
+    before = date
+    for _ in range(STATS_WEEKS_BACK):
+        if not still:
+            break
+        found = sr_list(chart, episodes, _Quiet(), before=before)
+        if found is None:
+            break
+        before, week = found
+        positions = {choice_key(a, t): pos for pos, (a, t) in enumerate(week, 1)}
+        for key in list(still):
+            if key in positions:
+                stats[key]["weeks"] += 1
+                stats[key]["peak"] = min(stats[key]["peak"], positions[key])
+                stats[key]["first"] = before
+            else:
+                still.discard(key)
+    return stats
+
+
+def update_stats(chart, date, tracks, previous, old_entry, ui):
+    """Räknar fram statistiken för listan och visar den. Den sparas om listan
+    är den som är sparad, vilket den inte alltid är vid en provkörning."""
+    try:
+        stats = chart_stats(chart, date, tracks, previous, old_entry)
+    except (NetworkError, requests.RequestException, ValueError, KeyError):
+        ui.message("Kunde inte hämta statistiken för listan, försöker igen nästa gång.")
+        return
+    history = load_history()
+    entry = history.get(chart["name"])
+    if entry and entry.get("date") == date:
+        entry["stats"] = stats
+        entry["stats_date"] = date
+        save_history(history)
+    ui.chart_stats(chart["name"], stats)
+
+
+def needs_stats(entry):
+    """Saknar den sparade listan statistik för någon låt?"""
+    stats = entry.get("stats") or {}
+    return entry.get("stats_date") != entry.get("date") or len(stats) < len(entry["tracks"])
+
+
+def refresh_stats(ui):
+    """Hämtar statistiken som saknas för de sparade listorna, utan att synka.
+    Statistiken kommer från Sverigetopplistan och Sveriges Radio, inte från
+    YouTube Music, så det behövs ingen inloggning."""
+    for chart in CHARTS.values():
+        entry = load_history().get(chart["name"])
+        if entry and entry.get("tracks") and needs_stats(entry):
+            update_stats(chart, entry["date"], [tuple(t) for t in entry["tracks"]],
+                         entry.get("previous"), entry, ui)
+
+
+def stats_text(stat):
+    """T.ex. "12 veckor · som bäst 1", eller "1 vecka"."""
+    if not stat:
+        return None
+    weeks = stat["weeks"]
+    if weeks == 1:
+        return "1 vecka"
+    return f"{weeks} veckor · som bäst {stat['peak']}"
 
 
 def save_history(history):
@@ -1079,6 +1245,9 @@ class ConsoleReporter:
     def message(self, text):
         print(text)
 
+    def chart_stats(self, name, stats):
+        pass
+
     def chart_started(self, name):
         if self.charts:
             print()
@@ -1171,6 +1340,11 @@ def sync_chart(get_yt, chart, args, choices, ui):
     ui.chart_fetched(name, date, tracks, compute_changes(shown_previous, tracks))
     if not args.dry_run:
         remember_chart(history, name, date, full, previous, limit)
+    # Statistiken hämtas även vid en provkörning, eftersom den inte rör YouTube Music.
+    if saved_entry.get("date") != date or needs_stats(saved_entry):
+        update_stats(chart, date, full, previous, saved_entry, ui)
+    else:
+        ui.chart_stats(name, saved_entry["stats"])
 
     yt = get_yt()
     # Sök både utan och med inloggning. En provkörning loggar inte in, men

@@ -187,6 +187,12 @@ Förra veckans lista hämtas från källan, alltså Sveriges Radios föregående
 
 För Svensktoppen är jämförelsen bara så bra som detekteringen av bubblare. En vecka där bubblarna inte gick att avgöra innehåller också bubblarna, och då kan de synas som "ut" veckan efter.
 
+#### Veckor på listan och högsta placering
+
+I appen visas efter artisten hur länge låten har legat på listan och dess högsta placering, till exempel *Sia · 38 veckor · som bäst 5*. Håll muspekaren över låten för att se när den kom in på listan. Sverigetopplistan har statistiken för varje låt, och den hämtas därifrån. Sveriges Radio har ingen sådan statistik, så för Svensktoppen räknas den fram ur tidigare veckors listor, upp till ett år bakåt. Där är det veckor i rad på listan.
+
+Första synken hämtar statistiken för alla låtar. Den tar några sekunder för Sverigetopplistan och lite längre för Svensktoppen. Sedan räknas den upp vecka för vecka, så bara nya låtar behöver hämtas. Statistiken sparas i `tidigare-listor.json`.
+
 ### Svensktoppens bubblare
 
 I Svensktoppen spelas också veckans tre bubblare, som inte är med på listan. Sveriges Radios låtlista skiljer inte på dem, så skriptet letar i avsnittstexterna från samma dag efter meningen om bubblare, till exempel *"Bland bubblarna märks ”Lyser Kärleken Vägen Hem” med Åsa Jinder & Lisa Nilsson liksom ”Vi Kommer Från Världen” med Lars Winnerbäck …"*. Titlarna inom citattecken jämförs först, eftersom en bubblares artist kan ha en annan låt på listan. Annars jämförs artisterna. Hittar skriptet exakt tre låtar hoppas de över. Annars tas alla låtar med, eftersom det inte går att avgöra vilka som är bubblare. Avsnittstexten nämner inte alltid bubblarna.

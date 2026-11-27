@@ -134,6 +134,9 @@ class GuiReporter:
     def chart_fetched(self, name, date, tracks, changes):
         on_main(self.win.on_chart_fetched, name, date, list(tracks), changes)
 
+    def chart_stats(self, name, stats):
+        on_main(self.win.on_chart_stats, name, stats)
+
     def begin_tracks(self, total):
         on_main(self.win.on_begin_tracks, total)
 
@@ -461,9 +464,20 @@ class TrackRow(Adw.ActionRow):
             self.add_suffix(self.tail)
 
     def set_match(self, match):
-        lines = [self.artist] + ([f"→ {match}"] if match else []) \
+        self.match = match
+        stats = getattr(self, "stats", None)
+        first = self.artist + (f" · {stats}" if stats else "")
+        lines = [first] + ([f"→ {match}"] if match else []) \
             + ([self.info] if getattr(self, "info", None) else [])
         self.set_subtitle("\n".join(lines))
+
+    def set_stats(self, stat):
+        """Visar veckor på listan och högsta placering efter artisten."""
+        self.stats = dl.stats_text(stat)
+        first = (stat or {}).get("first")
+        self.set_tooltip_text(f"På listan sedan {first}" if first and stat["weeks"] > 1
+                              else None)
+        self.set_match(getattr(self, "match", None))
 
     def set_state(self, state, match, score=0):
         """state är found, pending, chosen, skipped, missing, blocked, later
@@ -1165,6 +1179,7 @@ class Window(Adw.ApplicationWindow):
 
         self.load_history()
         self.check_login()
+        self.refresh_stats()
 
     # --- Uppbyggnad -------------------------------------------------------
 
@@ -1479,9 +1494,10 @@ class Window(Adw.ApplicationWindow):
                 page.show_chart(saved["date"], tracks, dl.compute_changes(previous, tracks),
                                 note="Senast synkade lista. Tryck på Synka för att "
                                      "hämta veckans.", keep=keep)
-                videos = saved.get("videos") or {}
+                videos, stats = saved.get("videos") or {}, saved.get("stats") or {}
                 for row in page.rows.values():
                     key = dl.choice_key(row.artist, row.song_title)
+                    row.set_stats(stats.get(key))
                     row.set_video((choices.get(key) or {}).get("videoId") or videos.get(key))
                     self.restore_state(row, choices, blocked, saved.get("matches") or {})
 
@@ -2069,6 +2085,20 @@ class Window(Adw.ApplicationWindow):
             website="https://github.com/darkvinge/topplistor_sv",
             license_type=Gtk.License.GPL_3_0).present(self)
 
+    def refresh_stats(self):
+        """Hämtar statistiken som saknas för de sparade listorna i bakgrunden,
+        så att den syns utan att synka."""
+        window = self
+
+        class Stats:
+            def message(self, text):
+                pass
+
+            def chart_stats(self, name, stats):
+                on_main(window.on_chart_stats, name, stats)
+
+        threading.Thread(target=dl.refresh_stats, args=(Stats(),), daemon=True).start()
+
     # --- Inloggning ---------------------------------------------------------
 
     def show_login(self, state, name=None):
@@ -2351,6 +2381,11 @@ class Window(Adw.ApplicationWindow):
         self.pages[name].show_chart(date, tracks, changes)
         new = sum(1 for was in changes["was"] if was is None) if changes else 0
         self.report[name] = {"new": new, "review": 0}
+
+    def on_chart_stats(self, name, stats):
+        self.pages[name].stats = stats
+        for row in self.pages[name].rows.values():
+            row.set_stats(stats.get(dl.choice_key(row.artist, row.song_title)))
 
     def on_begin_tracks(self, total):
         self.total, self.done = total, 0
