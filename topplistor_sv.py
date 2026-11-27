@@ -293,11 +293,21 @@ def login_value(cookies):
     return next((c["value"] for c in cookies if c["name"] == LOGIN_COOKIE), None)
 
 
+# Chromium kan bara ha profilen öppen i en process åt gången, och appen
+# kollar inloggningen i flera trådar.
+_profile_lock = threading.Lock()
+
+
 def read_cookies(headless, stale=None):
     """Öppnar Chromium med den sparade profilen och returnerar YouTube-cookies.
 
     I synligt läge väntar den tills användaren har loggat in. En utgången
     inloggning (stale) räknas inte, utan då väntar den på en ny."""
+    with _profile_lock:
+        return _read_cookies(headless, stale)
+
+
+def _read_cookies(headless, stale):
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
             PROFILE_DIR,
@@ -375,6 +385,25 @@ def remember_login(yt):
     global _login
     _login = yt
     return yt
+
+
+def account_name(yt):
+    """Namnet på kontot som yt är inloggat med, eller None om det inte går att
+    ta reda på."""
+    try:
+        info = yt.get_account_info()
+    except Exception:  # noqa: BLE001 – namnet är bara till för att visas
+        return None
+    return info.get("accountName") or info.get("channelHandle")
+
+
+def logout():
+    """Loggar ut från YouTube Music genom att ta bort webbläsarprofilen med
+    inloggningen. Nästa synk ber dig logga in igen."""
+    global _login
+    with _profile_lock, _login_lock:
+        _login = None
+        shutil.rmtree(PROFILE_DIR, ignore_errors=True)
 
 
 def normalize(text):
@@ -589,14 +618,61 @@ def choice_key(artist, title):
 
 
 def load_choices():
-    """Dina tidigare val från -i: {"artist - titel": {"videoId", "match"} eller {"skip"}}."""
+    """Dina tidigare val från -i: {"artist - titel": {"videoId", "match"} eller
+    {"skip"}}. En överhoppning kan ha ett slutdatum, {"skip", "until":
+    "2027-01-06"}, och gäller då till och med det datumet. Utgångna val tas
+    inte med, och försvinner ur filen nästa gång valen sparas."""
     try:
-        return json.loads(CHOICES_FILE.read_text(encoding="utf-8"))
+        choices = json.loads(CHOICES_FILE.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except ValueError:
         print(f"Kunde inte läsa {CHOICES_FILE.name}, struntar i sparade val.")
         return {}
+    today = Date.today().isoformat()
+    return {k: v for k, v in choices.items() if v.get("until", today) >= today}
+
+
+def short_date(iso):
+    """T.ex. "6 januari 2027" för "2027-01-06", utan år om det är i år."""
+    when = Date.fromisoformat(iso)
+    text = f"{when.day} {MONTHS[when.month - 1]}"
+    return text if when.year == Date.today().year else f"{text} {when.year}"
+
+
+def choice_text(value):
+    """Ett sparat val i ord, t.ex. "hoppas över till och med 6 januari"."""
+    if value.get("skip"):
+        until = value.get("until")
+        return f"hoppas över till och med {short_date(until)}" if until else "hoppas över"
+    return f"-> {value.get('match')}"
+
+
+def skip_periods(today=None):
+    """Hur länge en låt kan hoppas över tillfälligt: [(text, datum), ...].
+    Under julsäsongen (oktober till trettonhelgen) finns "över julen", som
+    gäller till och med 6 januari."""
+    today = today or Date.today()
+    periods = [("I en vecka", today + timedelta(days=7)),
+               ("I fyra veckor", today + timedelta(days=28))]
+    if today.month >= 10 or (today.month == 1 and today.day < 6):
+        epiphany = Date(today.year + (today.month >= 10), 1, 6)
+        periods.append(("Över julen, till och med 6 januari", epiphany))
+    return [(text, when.isoformat()) for text, when in periods]
+
+
+def skip_date(text):
+    """Slutdatum för --till: ÅÅÅÅ-MM-DD, eller ett antal veckor som "4v"."""
+    m = re.fullmatch(r"(\d+)\s*v", text.strip().casefold())
+    try:
+        when = (Date.today() + timedelta(weeks=int(m.group(1))) if m
+                else Date.fromisoformat(text.strip()))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text} är inget datum; skriv t.ex. 2027-01-06 eller 4v") from None
+    if when < Date.today():
+        raise argparse.ArgumentTypeError(f"{text} har redan varit")
+    return when.isoformat()
 
 
 def save_choices(choices):
@@ -665,11 +741,12 @@ def blocked_by(artist, title, blocked):
     return None
 
 
-def save_choice(artist, title, result):
-    """Sparar ditt val för en låt: en sökträff, eller None för att hoppa över."""
+def save_choice(artist, title, result, until=None):
+    """Sparar ditt val för en låt: en sökträff, eller None för att hoppa över.
+    Med until (ÅÅÅÅ-MM-DD) hoppas låten bara över till och med det datumet."""
     choices = load_choices()
     choices[choice_key(artist, title)] = (
-        {"skip": True} if result is None else
+        {"skip": True, **({"until": until} if until else {})} if result is None else
         {"videoId": result["videoId"], "match": describe(result)})
     save_choices(choices)
 
@@ -713,13 +790,14 @@ def choice_names():
     return names
 
 
-def block_songs(text):
+def block_songs(text, until=None):
     """Blockerar låtarna på veckans listor vars "artist - titel" innehåller
-    text, genom att spara ett val att hoppa över dem. Returnerar låtarna."""
+    text, genom att spara ett val att hoppa över dem, med until bara till och
+    med det datumet. Returnerar låtarna."""
     needle = text.casefold().strip()
     songs = [song for key, song in choice_names().items() if needle and needle in key]
     for artist, title in songs:
-        save_choice(artist, title, None)
+        save_choice(artist, title, None, until)
     return songs
 
 
@@ -734,6 +812,60 @@ def forget_choices(text):
     if forgotten:
         save_choices(choices)
     return forgotten
+
+
+EXPORT_FORMAT = "topplistor_sv"
+
+
+def export_data(path):
+    """Sparar dina val, blockerade artister och inställningar i en fil, för
+    att flytta dem till en annan dator med import_data. Inloggningen tas inte
+    med. Returnerar (antal val, antal blockerade)."""
+    choices, blocked = load_choices(), load_blocked()
+    data = {"format": EXPORT_FORMAT, "version": 1,
+            "exporterad": datetime.now().isoformat(timespec="seconds"),
+            "val": choices, "blockerade": blocked, "installningar": load_settings()}
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+                          + "\n", encoding="utf-8")
+    return len(choices), len(blocked)
+
+
+def read_export(path):
+    """Läser en fil från export_data: (val, blockerade, inställningar).
+    Kastar ValueError om filen inte är en sådan export."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ValueError("Filen är ingen export från Topplistor SV.") from e
+    if not isinstance(data, dict) or data.get("format") != EXPORT_FORMAT:
+        raise ValueError("Filen är ingen export från Topplistor SV.")
+    choices = {k: v for k, v in (data.get("val") or {}).items()
+               if isinstance(k, str) and isinstance(v, dict)
+               and (v.get("skip") is True or isinstance(v.get("videoId"), str))}
+    blocked = [a for a in data.get("blockerade") or [] if isinstance(a, str) and a.strip()]
+    settings = {k: v for k, v in (data.get("installningar") or {}).items() if k in DEFAULTS}
+    return choices, blocked, settings
+
+
+def import_data(path):
+    """Lägger till val, blockerade artister och inställningar från en fil
+    från export_data. Ett val för samma låt ersätts av det importerade,
+    blockeringarna läggs till de du har, och importerade inställningar
+    ersätter dina. Returnerar (antal val, antal nya blockeringar)."""
+    choices, blocked, settings = read_export(path)
+    today = Date.today().isoformat()
+    choices = {k: v for k, v in choices.items() if v.get("until", today) >= today}
+    if choices:
+        save_choices({**load_choices(), **choices})
+    mine = load_blocked()
+    have = {normalize(a) for a in mine}
+    new = [a.strip() for a in blocked if normalize(a) not in have]
+    if new:
+        save_blocked(sorted(mine + new, key=str.casefold))
+    if settings:
+        save_settings({**load_settings(), **settings})
+        settings = load_settings()  # rensar bort listor som inte finns
+    return len(choices), len(new)
 
 
 def fingerprint(tracks, choices, blocked):
@@ -967,7 +1099,7 @@ class ConsoleReporter:
         if blocked:
             print(f"{pos:3}.    x   {artist} - {title}  (blockerad: {blocked})")
         elif saved and saved.get("skip"):
-            print(f"{pos:3}.   val  {artist} - {title}  (hoppas över)")
+            print(f"{pos:3}.   val  {artist} - {title}  ({choice_text(saved)})")
         elif saved:
             print(f"{pos:3}.   val  {artist} - {title}")
             print(f"{'':12}-> {saved['match']}")
@@ -1288,6 +1420,9 @@ def parse_args():
     manage.add_argument("--blockera-lat", metavar="TEXT", action="append",
                         help="lägg aldrig till låtar vars \"artist - titel\" innehåller TEXT "
                              "(bland veckans listor); sparas som ett val att hoppa över")
+    manage.add_argument("--till", metavar="DATUM", type=skip_date,
+                        help="med --blockera-lat: hoppa bara över låtarna till och med "
+                             "DATUM, skrivet som 2027-01-06 eller som antal veckor, t.ex. 4v")
     manage.add_argument("--avblockera", metavar="ARTIST", action="append",
                         help="ta bort en blockering, skriven som när den lades till")
     manage.add_argument("--visa-blockerade", action="store_true",
@@ -1298,6 +1433,15 @@ def parse_args():
                         help="glöm dina sparade val (även överhoppningar) för låtar vars "
                              "\"artist - titel\" innehåller TEXT, t.ex. --glom-val-for "
                              "\"billie jean\"")
+    account = parser.add_argument_group("konto och flytt mellan datorer")
+    account.add_argument("--logga-ut", action="store_true",
+                         help="logga ut från YouTube Music; nästa synk ber dig logga in igen")
+    account.add_argument("--exportera", metavar="FIL",
+                         help="spara dina val, blockerade artister och inställningar i FIL, "
+                              "för att flytta dem till en annan dator")
+    account.add_argument("--importera", metavar="FIL",
+                         help="lägg till val, blockerade artister och inställningar från FIL "
+                              "från --exportera; val för samma låt ersätts")
     settings = parser.add_argument_group("inställningar")
     settings.add_argument("--spara", action="store_true",
                           help="spara flaggorna i det här kommandot som standard och kör sedan; "
@@ -1314,14 +1458,40 @@ def parse_args():
     meta = {k: given.get(k, False) for k in ("spara", "visa_installningar", "rensa_installningar",
                                              "schemalagg", "ta_bort_schema", "schemalagd")}
 
+    if given.get("till") and not given.get("blockera_lat"):
+        parser.error("--till gäller bara tillsammans med --blockera-lat")
+    if given.get("logga_ut") or given.get("exportera") or given.get("importera"):
+        if given.get("logga_ut"):
+            logout()
+            print("Utloggad från YouTube Music. Nästa synk ber dig logga in igen.")
+        if given.get("exportera"):
+            try:
+                count, blocked = export_data(given["exportera"])
+            except OSError as e:
+                sys.exit(f"Kunde inte spara {given['exportera']}: {e.strerror}")
+            print(f"Sparade {count} val, {blocked} blockerade artister och inställningarna "
+                  f"i {given['exportera']}.")
+        if given.get("importera"):
+            try:
+                count, blocked = import_data(given["importera"])
+            except OSError as e:
+                sys.exit(f"Kunde inte läsa {given['importera']}: {e.strerror}")
+            except ValueError as e:
+                sys.exit(str(e))
+            print(f"Importerade {count} val, {blocked} nya blockerade artister och "
+                  "inställningarna. Spellistorna ändras vid nästa synk.")
+        sys.exit()
+
     if any(given.get(k) for k in ("blockera", "blockera_lat", "avblockera", "visa_blockerade",
                                   "glom_val_for", "visa_val")):
         for artist in given.get("blockera") or []:
             print(f"Blockerar {artist}." if block_artist(artist)
                   else f"{artist} är redan blockerad.")
+        until = given.get("till")
         for text in given.get("blockera_lat") or []:
-            songs = block_songs(text)
-            print(f"Blockerar {', '.join(' - '.join(s) for s in songs)}." if songs
+            songs = block_songs(text, until)
+            print(f"Blockerar {', '.join(' - '.join(s) for s in songs)}"
+                  + (f" till och med {short_date(until)}." if until else ".") if songs
                   else f"Hittade ingen låt på veckans listor som innehåller \"{text}\".")
         for artist in given.get("avblockera") or []:
             print(f"{artist} är inte längre blockerad." if unblock_artist(artist)
@@ -1335,8 +1505,7 @@ def parse_args():
             print(f"Sparade val ({len(choices)}):" if choices else "Inga sparade val.")
             for key, value in sorted(choices.items()):
                 song = " - ".join(names[key]) if key in names else key
-                print(f"  {song}\n      " + ("hoppas över" if value.get("skip")
-                                             else f"-> {value.get('match')}"))
+                print(f"  {song}\n      {choice_text(value)}")
         direkt = given.get("direkt", load_settings().get("direkt", False))
         if direkt and (given.get("blockera") or given.get("blockera_lat")):
             yt = optional_login()

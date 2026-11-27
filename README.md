@@ -75,6 +75,17 @@ Varje låt har en liten omslagsbild av just den version som ligger i spellistan.
 
 Första gången appen startas installeras det som behövs, som Python-paketen och webbläsaren för inloggningen. Det tar några minuter, och under tiden visar ett fönster hur det går. Om något går fel visar fönstret vad som hände och har knappen **Försök igen**. Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./topplistor_sv_gui.sh --uninstall`.
 
+Längst ned i sidopanelen, under **YouTube Music**, ser du om du är inloggad och med vilket konto. Där loggar du in, utan att behöva synka, eller ut. Utloggningen tar bort inloggningen från datorn, men inte dina spellistor, val eller inställningar. I terminalen loggar du ut med `./topplistor_sv.sh --logga-ut`.
+
+### Flytta till en annan dator
+
+Dina val, blockerade artister och inställningar finns bara på datorn där du gjorde dem. För att få med dem till en annan dator väljer du **Exportera val och inställningar…** i appens meny och sparar filen, till exempel på ett USB-minne. På den andra datorn väljer du **Importera val och inställningar…**. Ett val för samma låt ersätts av det importerade, blockeringarna läggs till dem du redan har, och de importerade inställningarna ersätter dina. Inloggningen följer inte med, så du loggar in en gång på varje dator. I terminalen:
+
+```sh
+./topplistor_sv.sh --exportera topplistor.json
+./topplistor_sv.sh --importera topplistor.json
+```
+
 ### Automatisk synk
 
 Slå på *Synka automatiskt* i appen, eller kör:
@@ -123,6 +134,13 @@ Blockerade låtar söks inte ens på YouTube Music, och i terminalen visas de s�
 I appen blockerar du från låtens meny (⋮) eller under **Blockerade artister…** i huvudmenyn (☰), där du också tar bort blockeringar.
 
 Vill du bara blockera en enstaka låt väljer du **Blockera låten** i låtens meny, eller kör `./topplistor_sv.sh --blockera-lat "billie jean"`. Det sparas som ett val att hoppa över låten, så det syns och kan ångras under *Visa sparade val…*.
+
+Vill du bara slippa en låt ett tag, till exempel julmusik i november, väljer du **Hoppa över tillfälligt** i låtens meny: *I en vecka*, *I fyra veckor* eller, från oktober till trettonhelgen, *Över julen, till och med 6 januari*. Låten visas med till exempel **Till 6 januari** och kommer tillbaka i spellistan vid första synken efter det datumet. I terminalen lägger du till `--till` med ett datum eller ett antal veckor:
+
+```sh
+./topplistor_sv.sh --blockera-lat "last christmas" --till 2027-01-06
+./topplistor_sv.sh --blockera-lat "jingle bell rock" --till 4v
+```
 
 #### Ändra spellistorna direkt
 
@@ -276,7 +294,7 @@ Flaggan går att kombinera med `--dry-run` om du vill prova utan att ändra spel
 ## Felsökning
 
 - **Google säger att webbläsaren kanske inte är säker:** Google nekar ibland inloggning i webbläsare som styrs av ett skript. Prova igen senare.
-- **Logga in på ett annat konto:** ta bort mappen `browser-profile/` och kör skriptet igen.
+- **Logga in på ett annat konto:** tryck **Logga ut** i appens sidopanel och sedan **Logga in**, eller kör `./topplistor_sv.sh --logga-ut` och synka.
 - **Spellistan uppdateras inte fast du har ändrat den för hand:** skriptet hoppar över listor som redan är synkade. Kör med `-f` så uppdateras spellistan ändå.
 - **"Kunde inte läsa listan från Sverigetopplistan, sidan har kanske ändrats":** skriptet läser sverigetopplistan.se:s webbsida, och har sidan fått ett nytt utseende behöver läsningen i `fetch_stl_chart` uppdateras. Svensktoppen påverkas inte.
 - **Något är trasigt med installationen:** ta bort mappen `.venv/` så installeras allt på nytt vid nästa körning.

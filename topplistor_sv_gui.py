@@ -144,7 +144,8 @@ class GuiReporter:
         if blocked:
             state = ("blocked", blocked)
         elif saved:
-            state = ("skipped", None) if saved.get("skip") else ("chosen", saved["match"])
+            state = (("skipped", saved.get("until")) if saved.get("skip")
+                     else ("chosen", saved["match"]))
         elif result is None:
             state = ("missing", None)
         elif pending:
@@ -426,6 +427,11 @@ class TrackRow(Adw.ActionRow):
         saved = dl.load_choices().get(key)
         if not blocker and not (saved and saved.get("skip")):
             song.append("Blockera låten", f"win.block-song({pair})")
+            temporary = Gio.Menu()
+            for text, until in dl.skip_periods():
+                args = GLib.Variant("(sss)", (self.artist, self.song_title, until))
+                temporary.append(text, f"win.skip-until({args.print_(False)})")
+            song.append_submenu("Hoppa över tillfälligt", temporary)
         if saved:
             song.append("Glöm sparat val",
                         f"win.forget-choice({GLib.Variant('s', key).print_(False)})")
@@ -483,8 +489,14 @@ class TrackRow(Adw.ActionRow):
             b.set_tooltip_text(f"{match} är blockerad")
             self.set_suffix(b)
         elif state == "skipped":
+            # match är slutdatumet för en tillfällig överhoppning, annars None.
             self.add_css_class("skipped-row")
-            self.set_suffix(badge("Hoppas över"))
+            if match:
+                b = badge(f"Till {dl.short_date(match)}")
+                b.set_tooltip_text(f"Hoppas över till och med {dl.short_date(match)}")
+            else:
+                b = badge("Hoppas över")
+            self.set_suffix(b)
         elif state == "chosen":
             self.set_match(match)
             self.set_suffix(badge("Ditt val", "chosen"))
@@ -1080,10 +1092,9 @@ class SavedChoicesDialog(Adw.Dialog):
                        .casefold())
         for key, value in songs:
             artist, title = names.get(key, (None, None))
-            if value.get("skip"):
-                subtitle = "Hoppas över"
-            else:
-                subtitle = f"→ {value.get('match')}"
+            text = dl.choice_text(value)
+            subtitle = text[0].upper() + text[1:] if value.get("skip") \
+                else f"→ {value.get('match')}"
             row = plain_row(title or key, f"{artist}\n{subtitle}" if artist else subtitle,
                             subtitle_lines=2)
             row.search_text = f"{key} {value.get('match', '')}".casefold()
@@ -1124,6 +1135,7 @@ class Window(Adw.ApplicationWindow):
         self.current = None
         self.pulse_id = 0
         self.total = self.done = 0
+        self.checks = {}
 
         saved = dl.load_settings()
         self.state = {**dl.DEFAULTS, **{k: saved[k] for k in SAVED_KEYS if k in saved}}
@@ -1152,6 +1164,7 @@ class Window(Adw.ApplicationWindow):
         self.add_breakpoint(bp)
 
         self.load_history()
+        self.check_login()
 
     # --- Uppbyggnad -------------------------------------------------------
 
@@ -1195,6 +1208,7 @@ class Window(Adw.ApplicationWindow):
             check = Gtk.CheckButton(label=label, active=self.state[key], tooltip_text=tooltip)
             check.connect("toggled", lambda b, k=key: self.on_switch(b, None, k))
             page.append(check)
+            self.checks[key] = check
         times = " och ".join(t.split()[-1] for t in dl.SCHEDULE_TIMES)
         self.schedule = Gtk.CheckButton(
             label="Synka automatiskt",
@@ -1209,6 +1223,16 @@ class Window(Adw.ApplicationWindow):
         self.schedule_next.add_css_class("caption")
         page.append(self.schedule_next)
         self.update_schedule_row()
+
+        # Inloggningen på YouTube Music, med knapp för att logga in eller ut.
+        page.append(heading("YouTube Music", margin_top=12))
+        account = Gtk.Box(spacing=12)
+        self.account_label = Gtk.Label(xalign=0, wrap=True, hexpand=True)
+        self.account_label.add_css_class("dim-label")
+        account.append(self.account_label)
+        self.account_button = Gtk.Button(valign=Gtk.Align.CENTER)
+        account.append(self.account_button)
+        page.append(account)
 
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
                                       overlay_scrolling=False, vexpand=True)
@@ -1295,10 +1319,18 @@ class Window(Adw.ApplicationWindow):
         self.search_bar.connect("notify::search-mode-enabled", self.on_search_toggled)
 
         menu = Gio.Menu()
-        menu.append("Visa sparade val…", "win.choices")
-        menu.append("Blockerade artister…", "win.blocked")
-        menu.append("Kortkommandon", "win.shortcuts")
-        menu.append("Om Topplistor SV", "win.about")
+        saved = Gio.Menu()
+        saved.append("Visa sparade val…", "win.choices")
+        saved.append("Blockerade artister…", "win.blocked")
+        menu.append_section(None, saved)
+        move = Gio.Menu()
+        move.append("Exportera val och inställningar…", "win.export")
+        move.append("Importera val och inställningar…", "win.import")
+        menu.append_section(None, move)
+        about = Gio.Menu()
+        about.append("Kortkommandon", "win.shortcuts")
+        about.append("Om Topplistor SV", "win.about")
+        menu.append_section(None, about)
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Meny", primary=True))
         view.add_top_bar(header)
@@ -1316,7 +1348,9 @@ class Window(Adw.ApplicationWindow):
         view.add_bottom_bar(self.switcher_bar)
 
         for name, func in (("choices", self.on_show_choices), ("blocked", self.on_show_blocked),
-                           ("about", self.on_about),
+                           ("about", self.on_about), ("export", self.on_export),
+                           ("import", self.on_import), ("login", self.on_login),
+                           ("logout", self.on_logout),
                            ("search", lambda *_: self.search_bar.set_search_mode(True)),
                            ("sync", lambda *_: None if self.reporter else self.on_sync()),
                            ("review", lambda *_: self.review_button.set_active(
@@ -1342,6 +1376,9 @@ class Window(Adw.ApplicationWindow):
             action = Gio.SimpleAction.new(name, GLib.VariantType.new("(ss)"))
             action.connect("activate", lambda _, value, f=func: f(*value.unpack()))
             self.add_action(action)
+        action = Gio.SimpleAction.new("skip-until", GLib.VariantType.new("(sss)"))
+        action.connect("activate", lambda _, value: self.on_block_song(*value.unpack()))
+        self.add_action(action)
         return view
 
     def build_collection_pages(self):
@@ -1458,7 +1495,7 @@ class Window(Adw.ApplicationWindow):
         if blocker:
             row.set_state("blocked", blocker)
         elif choice.get("skip"):
-            row.set_state("skipped", None)
+            row.set_state("skipped", choice.get("until"))
         elif choice:
             row.set_state("chosen", choice.get("match"))
         elif key in matches:
@@ -1835,7 +1872,8 @@ class Window(Adw.ApplicationWindow):
     def set_choices_editable(self, editable):
         """Under en synk sparar synken sina egna val när den är klar, så
         ändringar av valen under tiden skulle skrivas över."""
-        for name in ("rematch", "block-song", "forget-choice", "choices"):
+        for name in ("rematch", "block-song", "skip-until", "forget-choice", "choices",
+                     "import"):
             self.lookup_action(name).set_enabled(editable)
 
     def on_rematch(self, artist, title):
@@ -1888,19 +1926,21 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
         search()
 
-    def on_block_song(self, artist, title):
+    def on_block_song(self, artist, title, until=None):
         """Blockerar en enstaka låt. Det är samma sak som att hoppa över den, så
-        den syns bland sparade val och kan ångras där."""
+        den syns bland sparade val och kan ångras där. Med until (ÅÅÅÅ-MM-DD)
+        hoppas den bara över till och med det datumet."""
         key = dl.choice_key(artist, title)
         before = dl.load_choices().get(key)
-        dl.save_choice(artist, title, None)
+        dl.save_choice(artist, title, None, until)
         for page in self.pages.values():
             for row in page.rows.values():
                 if dl.choice_key(row.artist, row.song_title) == key:
-                    row.set_state("skipped", None)
+                    row.set_state("skipped", until)
         later = "" if self.state["direkt"] else " Spellistan ändras vid nästa synk."
-        toast = Adw.Toast(title=GLib.markup_escape_text(f"{title} är blockerad.{later}"),
-                          button_label="Ångra")
+        done = (f"{title} hoppas över till och med {dl.short_date(until)}." if until
+                else f"{title} är blockerad.")
+        toast = Adw.Toast(title=GLib.markup_escape_text(done + later), button_label="Ångra")
 
         def undo(*_):
             if before:
@@ -2015,7 +2055,7 @@ class Window(Adw.ApplicationWindow):
                     value = removed.get(dl.choice_key(row.artist, row.song_title))
                     if value and row.state == "later":
                         row.set_state("skipped" if value.get("skip") else "chosen",
-                                      value.get("match"))
+                                      value.get("until") or value.get("match"))
             self.changed_quietly()
         toast.connect("button-clicked", undo)
         self.toast_overlay().add_toast(toast)
@@ -2028,6 +2068,176 @@ class Window(Adw.ApplicationWindow):
                      "YouTube Music.",
             website="https://github.com/darkvinge/topplistor_sv",
             license_type=Gtk.License.GPL_3_0).present(self)
+
+    # --- Inloggning ---------------------------------------------------------
+
+    def show_login(self, state, name=None):
+        """state är "checking", "waiting" (webbläsaren är öppen), "in" eller "out"."""
+        label, button, action = {
+            "checking": ("Kontrollerar inloggningen…", "Logga in", None),
+            "waiting": ("Logga in i webbläsarfönstret som öppnades.", "Logga in", None),
+            "in": (f"Inloggad som {name}" if name else "Inloggad", "Logga ut", "win.logout"),
+            "out": ("Inte inloggad. Inloggningen behövs för att ändra spellistorna.",
+                    "Logga in", "win.login"),
+        }[state]
+        self.account_label.set_label(label)
+        self.account_button.set_label(button)
+        self.account_button.set_action_name(action)
+        self.account_button.set_sensitive(action is not None)
+        if state == "out":
+            self.account_button.add_css_class("suggested-action")
+        else:
+            self.account_button.remove_css_class("suggested-action")
+
+    def check_login(self):
+        """Tar reda på om du är inloggad, utan att öppna något fönster."""
+        if not dl.PROFILE_DIR.exists():
+            self.show_login("out")
+            return
+        self.show_login("checking")
+
+        def work():
+            yt = dl.optional_login()
+            name = dl.account_name(yt) if yt else None
+            on_main(self.show_login, "in" if yt else "out", name)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_login(self, *_):
+        if self.reporter:
+            return
+        self.show_login("waiting")
+
+        class Quiet:
+            def message(self, text):
+                pass
+
+        def work():
+            try:
+                yt = dl.connect_ytmusic(Quiet())
+            except dl.SyncError:
+                on_main(self.show_login, "out")
+                on_main(self.toast, "Ingen inloggning gjordes.")
+                return
+            except Exception as e:  # noqa: BLE001 – visa felet i stället för att hänga
+                on_main(self.show_login, "out")
+                on_main(self.toast, f"Kunde inte logga in: {e}")
+                return
+            name = dl.account_name(yt)
+            on_main(self.show_login, "in", name)
+            on_main(self.toast, f"Inloggad som {name}." if name else "Inloggad.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_logout(self, *_):
+        if self.reporter:
+            return
+        dialog = Adw.AlertDialog(
+            heading="Logga ut från YouTube Music?",
+            body="Inloggningen tas bort från den här datorn. Nästa synk ber dig logga in "
+                 "igen, och den automatiska synken väntar tills du har gjort det. Dina "
+                 "spellistor, val och inställningar påverkas inte.")
+        dialog.add_response("cancel", "Avbryt")
+        dialog.add_response("logout", "Logga ut")
+        dialog.set_response_appearance("logout", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+
+        def response(_, answer):
+            if answer != "logout":
+                return
+            self.show_login("checking")
+
+            def work():
+                dl.logout()
+                on_main(self.show_login, "out")
+                on_main(self.toast, "Utloggad från YouTube Music.")
+            threading.Thread(target=work, daemon=True).start()
+        dialog.connect("response", response)
+        dialog.present(self)
+
+    # --- Flytta mellan datorer ----------------------------------------------
+
+    def on_export(self, *_):
+        dialog = Gtk.FileDialog(title="Exportera val och inställningar",
+                                initial_name="topplistor_sv-"
+                                + GLib.DateTime.new_now_local().format("%F") + ".json")
+
+        def done(dialog, result):
+            try:
+                path = dialog.save_finish(result).get_path()
+            except GLib.Error:
+                return  # avbrutet
+            try:
+                count, blocked = dl.export_data(path)
+            except OSError as e:
+                self.toast(f"Kunde inte spara filen: {e.strerror}")
+                return
+            self.toast(f"Sparade {count} val, {blocked} blockerade artister och "
+                       f"inställningarna i {Path(path).name}.")
+        dialog.save(self, None, done)
+
+    def on_import(self, *_):
+        if self.reporter:
+            return
+        json_filter = Gtk.FileFilter(name="Export från Topplistor SV")
+        json_filter.add_pattern("*.json")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(json_filter)
+        dialog = Gtk.FileDialog(title="Importera val och inställningar", filters=filters)
+
+        def done(dialog, result):
+            try:
+                path = dialog.open_finish(result).get_path()
+            except GLib.Error:
+                return
+            try:
+                choices, blocked, settings = dl.read_export(path)
+            except (OSError, ValueError) as e:
+                self.toast(f"Kunde inte läsa {Path(path).name}: "
+                           f"{getattr(e, 'strerror', None) or e}")
+                return
+            self.confirm_import(path, choices, blocked, settings)
+        dialog.open(self, None, done)
+
+    def confirm_import(self, path, choices, blocked, settings):
+        parts = [f"{len(choices)} sparade val", f"{len(blocked)} blockerade artister"]
+        if settings:
+            parts.append("inställningarna")
+        dialog = Adw.AlertDialog(
+            heading="Importera val och inställningar?",
+            body=f"{Path(path).name} innehåller {', '.join(parts[:-1])} och {parts[-1]}. "
+                 "Ett val för samma låt ersätts av det importerade, blockeringarna läggs "
+                 "till dina, och inställningarna ersätter dina. Inloggningen flyttas inte "
+                 "med.")
+        dialog.add_response("cancel", "Avbryt")
+        dialog.add_response("import", "Importera")
+        dialog.set_response_appearance("import", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_close_response("cancel")
+
+        def response(_, answer):
+            if answer != "import":
+                return
+            try:
+                count, new = dl.import_data(path)
+            except (OSError, ValueError) as e:
+                self.toast(f"Kunde inte importera: {getattr(e, 'strerror', None) or e}")
+                return
+            self.apply_imported()
+            self.changed(f"Importerade {count} val och {new} nya blockerade artister.")
+        dialog.connect("response", response)
+        dialog.present(self)
+
+    def apply_imported(self):
+        """Visar importerade inställningar, val och blockeringar i fönstret."""
+        saved = dl.load_settings()
+        self.state.update({k: saved.get(k, dl.DEFAULTS[k]) for k in SAVED_KEYS})
+        for key, check in self.checks.items():
+            check.set_active(self.state[key])
+        self.refresh_chips()
+        self.show_tabs()
+        self.show_collections()
+        self.sync_button.set_sensitive(bool(self.state["listor"]))
+        self.show_saved(list(CHARTS_BY_NAME), keep=True)
+        self.refresh_choices()
+        self.update_blocked_rows()
 
     # --- Synk -------------------------------------------------------------
 
@@ -2119,6 +2329,8 @@ class Window(Adw.ApplicationWindow):
             done = "Provkörningen är klar." if args.dry_run else "Synken är klar."
             self.set_status(done)
             self.show_report(done)
+        # Synken kan ha loggat in.
+        self.check_login()
 
     def on_message(self, text):
         self.set_status(text)
