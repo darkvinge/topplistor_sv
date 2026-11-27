@@ -14,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from datetime import date as Date
@@ -356,7 +357,7 @@ def connect_ytmusic(ui, interactive=True):
         yt = make_ytmusic(cookies)
         try:
             yt.get_library_playlists(limit=1)
-            return yt
+            return remember_login(yt)
         except requests.RequestException:
             raise
         except Exception:
@@ -365,7 +366,14 @@ def connect_ytmusic(ui, interactive=True):
     if not interactive:
         raise SyncError("Inloggningen på YouTube Music har gått ut. Öppna Topplistor SV "
                         "och synka en gång för att logga in igen.")
-    return login(ui, stale=stale)
+    return remember_login(login(ui, stale=stale))
+
+
+def remember_login(yt):
+    """Sparar inloggningen från en synk, så att optional_login använder den."""
+    global _login
+    _login = yt
+    return yt
 
 
 def normalize(text):
@@ -443,14 +451,26 @@ def search_client():
     return YTMusic()
 
 
-@functools.cache
+_login = None
+_login_lock = threading.Lock()
+
+
 def optional_login():
     """Inloggad YouTube Music om du redan är inloggad, annars None. Öppnar
-    aldrig något fönster. Används för att söka även vid en provkörning."""
-    try:
-        return connect_ytmusic(None, interactive=False)
-    except (SyncError, NetworkError, requests.RequestException):
-        return None
+    aldrig något fönster. Används för att söka även vid en provkörning.
+
+    Bara en lyckad inloggning sparas. Ett None sparas inte, eftersom du kan
+    logga in efteråt med en synk, och då ska direktändringar och sökningar
+    börja använda inloggningen utan att appen startas om. Låset hindrar två
+    trådar från att öppna webbläsarprofilen samtidigt."""
+    global _login
+    with _login_lock:
+        if _login is None:
+            try:
+                _login = connect_ytmusic(None, interactive=False)
+            except (SyncError, NetworkError, requests.RequestException):
+                return None
+        return _login
 
 
 def search_songs(clients, artist, title, query=None):
