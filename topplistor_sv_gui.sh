@@ -80,21 +80,23 @@ if ! python3 -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version
     echo "  Fedora:        sudo dnf install python3-gobject gtk4 libadwaita"
     echo "  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1"
     echo "  Arch:          sudo pacman -S python-gobject gtk4 libadwaita"
+    # Startad från programmenyn syns ingen terminal, så säg till med en notis också.
+    if [[ ! -t 1 ]]; then
+        notify-send -i dialog-error "Topplistor SV kunde inte starta" \
+            "GTK 4 och libadwaita för Python saknas. Kör ./topplistor_sv_gui.sh i en terminal för att se hur du installerar dem." \
+            2>/dev/null || true
+    fi
     exit 1
 fi
 
-VENV=.venv
+# Första gången installeras allt som behövs, i ett fönster som visar förloppet.
+# Finns allt redan avslutas det direkt utan att visa något.
+status=0
+python3 topplistor_sv_setup.py || status=$?
+case $status in
+    0) ;;
+    3) exit 0 ;;  # installationen pågår redan i ett annat fönster
+    *) exit "$status" ;;
+esac
 
-# Appen behöver systemets GTK-bindningar, så miljön skapas med systemets paket synliga.
-if ! "$VENV/bin/python" -c "import gi, ytmusicapi, requests, playwright" 2>/dev/null; then
-    echo "Installerar det som behövs (bara första gången)..."
-    rm -rf "$VENV"
-    python3 -m venv --system-site-packages "$VENV"
-    "$VENV/bin/pip" install --quiet --upgrade pip
-    "$VENV/bin/pip" install --quiet -r requirements.txt
-fi
-
-# Gör ingenting om webbläsaren redan är nedladdad.
-"$VENV/bin/playwright" install chromium
-
-exec "$VENV/bin/python" topplistor_sv_gui.py
+exec .venv/bin/python topplistor_sv_gui.py

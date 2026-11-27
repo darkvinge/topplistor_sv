@@ -73,7 +73,7 @@ Kortkommandon: Ctrl+R synkar, Ctrl+1–9 byter flik, Ctrl+F söker, Ctrl+U visar
 
 Varje låt har en liten omslagsbild av just den version som ligger i spellistan. Bilderna hämtas från YouTube och sparas i `~/.cache/topplistor_sv/`, så de hämtas bara en gång. Samma bilder syns i valrutan, där de gör det lättare att skilja originalet från remixer och covers. Med ▶ vid en låt lyssnar du på just den version som ligger i spellistan, eller söker efter låten om den inte har någon träff än. Varje låt syns med placering, förändring sedan förra veckan och hur väl sökträffen matchar. Med *Välj själv* öppnas en ruta där du väljer träff, söker på nytt eller hoppar över låten. Listor, radioordning och *Välj själv* sparas i samma `installningar.json` som `--spara` använder, så terminalen och appen har samma inställningar.
 
-Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./topplistor_sv_gui.sh --uninstall`.
+Första gången appen startas installeras det som behövs, som Python-paketen och webbläsaren för inloggningen. Det tar några minuter, och under tiden visar ett fönster hur det går. Om något går fel visar fönstret vad som hände och har knappen **Försök igen**. Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./topplistor_sv_gui.sh --uninstall`.
 
 ### Automatisk synk
 
@@ -263,6 +263,7 @@ Flaggan går att kombinera med `--dry-run` om du vill prova utan att ändra spel
 | `topplistor_sv.sh` | Det enda du behöver köra i terminalen. Installerar beroenden vid behov och startar synken. |
 | `topplistor_sv.py` | Själva synken. |
 | `topplistor_sv_gui.sh`, `topplistor_sv_gui.py` | Appen. |
+| `topplistor_sv_setup.py` | Fönstret som visar förloppet när appen installerar det som behövs första gången. |
 | `topplistor_sv.svg` | Appens ikon. |
 | `requirements.txt` | Python-paket som behövs. |
 | `browser-profile/` | Skapas vid första körningen och innehåller din inloggning. **Dela den aldrig.** Den finns i `.gitignore`. |
