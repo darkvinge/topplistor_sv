@@ -8,6 +8,7 @@ import queue
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 import gi
@@ -18,7 +19,16 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk  # noqa: E402
 import requests  # noqa: E402
 
-import topplistor_sv as dl  # noqa: E402
+try:
+    import topplistor_sv as dl  # noqa: E402
+except ImportError:
+    # Appen startas direkt, utan att installationen kontrolleras först. Saknas
+    # paketen eller är de trasiga får installationsfönstret laga dem, och
+    # startar sedan appen igen. Bara en gång, så att det inte blir en loop.
+    if __name__ != "__main__" or os.environ.get("TOPPLISTOR_SV_REPARERAD"):
+        raise
+    _launcher = str(Path(__file__).resolve().with_name("topplistor_sv_gui.sh"))
+    os.execv(_launcher, [_launcher, "--reparera"])
 
 APP_ID = dl.APP_ID
 VERSION = "1.0"
@@ -1150,6 +1160,7 @@ class Window(Adw.ApplicationWindow):
         self.pulse_id = 0
         self.total = self.done = 0
         self.checks = {}
+        self.schedule_timer = 0
 
         saved = dl.load_settings()
         self.state = {**dl.DEFAULTS, **{k: saved[k] for k in SAVED_KEYS if k in saved}}
@@ -1177,9 +1188,26 @@ class Window(Adw.ApplicationWindow):
         bp.add_setter(self.switcher_bar, "reveal", True)
         self.add_breakpoint(bp)
 
+        # En timer i appen står still medan datorn sover, så när fönstret
+        # används igen kan "Nästa koll" ha passerat.
+        self.connect("notify::is-active",
+                     lambda win, _: win.is_active() and win.update_schedule_row())
+
+        # Fönstret visas först. Listorna fylls i och kontrollerna i bakgrunden
+        # startar strax efter, se load_history.
+        self.browser_busy = False
+        if dl.PROFILE_DIR.exists():
+            self.show_login("checking")
+        else:
+            self.show_login("out")
         self.load_history()
+
+    def start_background(self):
+        """Det som behöver nätverket eller andra program, när fönstret är ifyllt."""
         self.check_login()
+        self.check_browser()
         self.refresh_stats()
+        self.check_packages()
 
     # --- Uppbyggnad -------------------------------------------------------
 
@@ -1350,6 +1378,11 @@ class Window(Adw.ApplicationWindow):
                                        tooltip_text="Meny", primary=True))
         view.add_top_bar(header)
         view.add_top_bar(self.tab_row)
+        # Visas när appens egna paket har nya versioner, se check_packages.
+        self.updates = []
+        self.update_banner = Adw.Banner(button_label="Visa")
+        self.update_banner.connect("button-clicked", self.on_show_updates)
+        view.add_top_bar(self.update_banner)
         view.add_top_bar(self.search_bar)
 
         self.progress = Gtk.ProgressBar(visible=False)
@@ -1474,12 +1507,37 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def load_history(self):
-        self.show_saved(list(CHARTS_BY_NAME))
+        """Visar de sparade listorna, Samlat och Nya. Det görs efter att
+        fönstret har visats: fliken som syns först, sedan de andra en i taget.
+        Därefter startar kontrollerna i bakgrunden."""
         self.show_tabs()
-        self.show_collections()
         selected = dl.charts_for(self.state["listor"])
         if selected:
             self.stack.set_visible_child_name(selected[0]["name"])
+        first = self.stack.get_visible_child_name()
+        history = dl.load_history()
+        names = [name for name in CHARTS_BY_NAME if history.get(name)]
+        for name in names:
+            self.pages[name].show_loading("Läser in…")
+        for collection in COLLECTIONS:
+            if self.state[collection["key"]]:
+                self.collection_pages[collection["key"]].show_loading("Läser in…")
+        order = sorted(names, key=lambda name: name != first) + [None]
+
+        def step():
+            name = order.pop(0)
+            if name:
+                self.show_saved([name])
+                return GLib.SOURCE_CONTINUE
+            self.show_collections()
+            self.start_background()
+            return GLib.SOURCE_REMOVE
+
+        # Låg prioritet, så att GTK hinner rita fönstret mellan varje lista.
+        def begin(*_):
+            self.disconnect(handler)
+            GLib.idle_add(step, priority=GLib.PRIORITY_LOW)
+        handler = self.connect("map", begin)
 
     def show_saved(self, names, keep=False):
         """Visar de sparade listorna för names. Med keep behålls rullningen."""
@@ -1991,6 +2049,19 @@ class Window(Adw.ApplicationWindow):
         self.schedule_next.set_visible(upcoming is not None)
         self.schedule_next.set_label(f"Nästa koll: {dl.format_time(upcoming)}" if upcoming
                                    else "Av")
+        # Läs om tiden när den har passerat, annars står den kvar på en
+        # körning som redan har varit.
+        if self.schedule_timer:
+            GLib.source_remove(self.schedule_timer)
+            self.schedule_timer = 0
+        if upcoming:
+            wait = max(int((upcoming - datetime.now()).total_seconds()) + 30, 30)
+            self.schedule_timer = GLib.timeout_add_seconds(wait, self.on_schedule_timer)
+
+    def on_schedule_timer(self):
+        self.schedule_timer = 0
+        self.update_schedule_row()
+        return GLib.SOURCE_REMOVE
 
     def on_schedule(self, row, _):
         try:
@@ -2099,6 +2170,47 @@ class Window(Adw.ApplicationWindow):
 
         threading.Thread(target=dl.refresh_stats, args=(Stats(),), daemon=True).start()
 
+    # --- Appens paket ------------------------------------------------------
+
+    def check_packages(self):
+        """Kollar i bakgrunden om appens egna Python-paket har nya versioner,
+        högst en gång per dygn, och visar i så fall en banner."""
+        def work():
+            on_main(self.show_updates, dl.outdated_packages())
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_updates(self, packages):
+        self.updates = packages
+        if packages:
+            self.update_banner.set_title(GLib.markup_escape_text(
+                f"Nya versioner av {dl.package_names(packages)} finns."))
+        self.update_banner.set_revealed(bool(packages))
+
+    def on_show_updates(self, *_):
+        busy = bool(self.reporter or self.live_running)
+        body = (f"{dl.package_lines(self.updates)}\n\nAppen stängs och startar igen när "
+                "paketen är uppdaterade. Det tar oftast under en minut, längre om "
+                "webbläsaren för inloggningen också behöver uppdateras.")
+        if busy:
+            body += "\n\nVänta tills synken eller ändringen av spellistorna är klar."
+        dialog = Adw.AlertDialog(heading="Uppdatera appens paket?", body=body)
+        dialog.add_response("later", "Inte nu")
+        dialog.add_response("update", "Uppdatera")
+        dialog.set_response_appearance("update", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_response_enabled("update", not busy)
+        dialog.set_default_response("update")
+        dialog.connect("response", self.on_update_response)
+        dialog.present(self)
+
+    def on_update_response(self, _dialog, response):
+        if response == "later":
+            # Bara tills appen startas nästa gång, så att den påminner igen.
+            self.update_banner.set_revealed(False)
+        elif response == "update" and not (self.reporter or self.live_running):
+            app = self.get_application()
+            app.update_after_quit = True
+            app.quit()
+
     # --- Inloggning ---------------------------------------------------------
 
     def show_login(self, state, name=None):
@@ -2132,8 +2244,45 @@ class Window(Adw.ApplicationWindow):
             on_main(self.show_login, "in" if yt else "out", name)
         threading.Thread(target=work, daemon=True).start()
 
+    def check_browser(self):
+        """Webbläsaren för inloggningen ska finnas. Saknas den, till exempel
+        efter en ny playwright, hämtas den i bakgrunden."""
+        def work():
+            if dl.browser_ready():
+                return
+            on_main(self.browser_started)
+            error = dl.install_browser(lambda pct: on_main(self.browser_progress, pct))
+            on_main(self.browser_finished, error)
+        threading.Thread(target=work, daemon=True).start()
+
+    def browser_started(self):
+        self.browser_busy = True
+        self.sync_button.set_sensitive(False)
+        self.account_button.set_sensitive(False)
+        self.set_status("Hämtar webbläsaren för inloggningen…")
+
+    def browser_progress(self, percent):
+        self.set_status(f"Hämtar webbläsaren för inloggningen… {percent} %")
+
+    def browser_finished(self, error):
+        self.browser_busy = False
+        self.sync_button.set_sensitive(bool(self.state["listor"]))
+        if error:
+            self.set_status(f"Kunde inte hämta webbläsaren: {error}")
+            self.toast("Kunde inte hämta webbläsaren för inloggningen. Den hämtas igen "
+                       "nästa gång appen startar.")
+        else:
+            self.status.set_visible(False)
+        self.check_login()
+
+    def browser_wait(self):
+        """Sant, och säger till, om webbläsaren hämtas just nu."""
+        if self.browser_busy:
+            self.toast("Vänta tills webbläsaren för inloggningen är hämtad.")
+        return self.browser_busy
+
     def on_login(self, *_):
-        if self.reporter:
+        if self.reporter or self.browser_wait():
             return
         self.show_login("waiting")
 
@@ -2289,6 +2438,8 @@ class Window(Adw.ApplicationWindow):
 
     def start_sync(self, listor, force=False, dry_run=False):
         """Startar en synk. force och dry_run gäller bara den här synken."""
+        if self.browser_wait():
+            return
         # Den samlade spellistan ska fortsätta gälla alla listor du synkar,
         # även när bara en av dem synkas nu.
         args = argparse.Namespace(**{**self.state, "listor": listor, "force": force,
@@ -2472,6 +2623,7 @@ class Window(Adw.ApplicationWindow):
 class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.update_after_quit = False
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -2499,4 +2651,11 @@ class App(Adw.Application):
 
 
 if __name__ == "__main__":
-    sys.exit(App().run(sys.argv))
+    app = App()
+    code = app.run(sys.argv)
+    if app.update_after_quit:
+        # Paketen uppdateras i installationsfönstret, som sedan startar appen
+        # igen. Det kan inte visas medan appen är igång, eftersom de delar id.
+        launcher = str(Path(__file__).resolve().with_name("topplistor_sv_gui.sh"))
+        os.execv(launcher, [launcher, "--uppdatera"])
+    sys.exit(code)

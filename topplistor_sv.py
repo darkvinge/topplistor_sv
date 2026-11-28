@@ -7,6 +7,7 @@ import argparse
 import functools
 import hashlib
 import html
+import importlib.metadata
 import json
 import os
 import re
@@ -1616,6 +1617,13 @@ def parse_args():
     account.add_argument("--importera", metavar="FIL",
                          help="lägg till val, blockerade artister och inställningar från FIL "
                               "från --exportera; val för samma låt ersätts")
+    packages = parser.add_argument_group(
+        "appens paket", "Python-paketen som appen installerar själv (ytmusicapi, playwright "
+                        "med flera). Paket från systemet, som dnf, uppdateras med systemet.")
+    packages.add_argument("--kolla-paket", action="store_true",
+                          help="visa om det finns nya versioner av appens paket")
+    packages.add_argument("--uppdatera-paket", action="store_true",
+                          help="uppdatera appens paket och webbläsaren för inloggningen")
     settings = parser.add_argument_group("inställningar")
     settings.add_argument("--spara", action="store_true",
                           help="spara flaggorna i det här kommandot som standard och kör sedan; "
@@ -1634,6 +1642,17 @@ def parse_args():
 
     if given.get("till") and not given.get("blockera_lat"):
         parser.error("--till gäller bara tillsammans med --blockera-lat")
+    if given.get("kolla_paket") or given.get("uppdatera_paket"):
+        if given.get("uppdatera_paket"):
+            upgrade_packages()
+        else:
+            packages = outdated_packages(force=True)
+            if packages is None:
+                sys.exit("Kunde inte nå PyPI för att se om det finns nya versioner.")
+            print("Nya versioner finns:\n" + package_lines(packages)
+                  + "\nUppdatera med ./topplistor_sv.sh --uppdatera-paket."
+                  if packages else "Appens paket är redan de senaste.")
+        sys.exit()
     if given.get("logga_ut") or given.get("exportera") or given.get("importera"):
         if given.get("logga_ut"):
             logout()
@@ -2104,7 +2123,154 @@ def notify(title, body):
                         title, body], check=False)
 
 
+# Kontrollen av nya versioner av appens egna Python-paket, de i .venv. Paket
+# som systemet har installerat (dnf) räknas inte, de uppdateras med systemet.
+# Svaret sparas i miljön, så att PyPI frågas högst en gång per dygn.
+VENV_DIR = Path(__file__).with_name(".venv")
+PACKAGE_CHECK_FILE = VENV_DIR / "paketkontroll.json"
+PACKAGE_CHECK_AGE = timedelta(days=1)
+
+
+def _package_check():
+    try:
+        data = json.loads(PACKAGE_CHECK_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_package_check(data):
+    with suppress(OSError):
+        PACKAGE_CHECK_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                                      encoding="utf-8")
+
+
+def _installed_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def browser_ready():
+    """Sant om webbläsaren som den installerade playwright vill ha finns."""
+    try:
+        out = subprocess.run([str(VENV_DIR / "bin" / "playwright"), "install", "--dry-run",
+                              "chromium"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    places = re.findall(r"Install location:\s+(.+)", out)
+    return bool(places) and all((Path(p.strip()) / "INSTALLATION_COMPLETE").exists()
+                                for p in places)
+
+
+def install_browser(progress):
+    """Hämtar webbläsaren som playwright vill ha. progress(procent) anropas
+    under nedladdningen. Ger None när det gick, annars felet som text."""
+    try:
+        proc = subprocess.Popen([str(VENV_DIR / "bin" / "playwright"), "install", "chromium"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                bufsize=1)
+    except OSError as e:
+        return str(e)
+    lines = []
+    for line in proc.stdout:
+        lines.append(line.strip())
+        m = re.search(r"(\d+)% of", line)
+        if m:
+            progress(int(m.group(1)))
+    if proc.wait():
+        return next((line for line in reversed(lines) if line), "okänt fel")
+    return None
+
+def outdated_packages(force=False):
+    """Appens egna paket som har en nyare version på PyPI, som en lista med
+    {"name", "version", "latest"}. Kollar högst en gång per dygn, utom med
+    force; annars används förra svaret. Går PyPI inte att nå blir det ett
+    nytt försök nästa gång, men med force blir svaret None. pip själv räknas
+    inte, men uppdateras samtidigt."""
+    data = _package_check()
+    try:
+        fresh = datetime.now() - datetime.fromisoformat(data["checked"]) < PACKAGE_CHECK_AGE
+    except (KeyError, TypeError, ValueError):
+        fresh = False
+    if force or not fresh:
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "pip", "list", "--local", "--outdated",
+                 "--format=json", "--disable-pip-version-check"],
+                capture_output=True, text=True, timeout=120, check=False)
+            found = json.loads(result.stdout) if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            found = None
+        if isinstance(found, list):
+            data["outdated"] = [{"name": p["name"], "version": p["version"],
+                                 "latest": p["latest_version"]}
+                                for p in found if p.get("name", "").lower() != "pip"]
+            data["checked"] = datetime.now().isoformat(timespec="seconds")
+            _save_package_check(data)
+        elif force:
+            return None
+    # Ett paket som har uppdaterats sedan kontrollen räknas inte längre.
+    return [p for p in data.get("outdated", []) if _installed_version(p["name"]) == p["version"]]
+
+
+def package_names(packages):
+    names = [p["name"] for p in packages]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " och " + names[-1]
+
+
+def package_lines(packages):
+    return "\n".join(f"{p['name']} {p['version']} → {p['latest']}" for p in packages)
+
+
+def notify_package_updates():
+    """Efter en schemalagd synk: säg till en gång per ny version."""
+    packages = outdated_packages()
+    data = _package_check()
+    notified = data.get("notified", {})
+    unseen = [p for p in packages if notified.get(p["name"]) != p["latest"]]
+    if not unseen:
+        return
+    print("Nya versioner av appens paket:\n" + package_lines(packages))
+    notify("Nya versioner av appens paket",
+           f"{package_names(packages)} kan uppdateras. Öppna Topplistor SV och välj "
+           "Uppdatera, eller kör ./topplistor_sv.sh --uppdatera-paket.")
+    data["notified"] = {**notified, **{p["name"]: p["latest"] for p in unseen}}
+    _save_package_check(data)
+
+
+def upgrade_packages():
+    """Uppdaterar appens egna paket i terminalen, och hämtar sedan den
+    webbläsare som en ny playwright vill ha."""
+    packages = outdated_packages(force=True)
+    if packages is None:
+        sys.exit("Kunde inte nå PyPI för att se om det finns nya versioner.")
+    if not packages:
+        print("Appens paket är redan de senaste.")
+        return
+    print("Uppdaterar:\n" + package_lines(packages))
+    pip = [sys.executable, "-m", "pip", "--disable-pip-version-check", "install", "--upgrade"]
+    steps = [pip + ["pip"] + [p["name"] for p in packages],
+             [str(VENV_DIR / "bin" / "playwright"), "install", "chromium"]]
+    for cmd in steps:
+        if subprocess.run(cmd, check=False).returncode:
+            sys.exit("Uppdateringen misslyckades. Det som stod ovan visar vad som hände.")
+    with suppress(OSError):
+        PACKAGE_CHECK_FILE.unlink()
+    print("Klart. Starta om appen om den är öppen.")
+
+
 def run_scheduled(args):
+    try:
+        _run_scheduled(args)
+    finally:
+        # Får aldrig hindra synken, och körs även när den misslyckas.
+        with suppress(Exception):
+            notify_package_updates()
+
+
+def _run_scheduled(args):
     ui = ScheduledReporter()
     try:
         run(args, ui)

@@ -73,9 +73,20 @@ Kortkommandon: Ctrl+R synkar, Ctrl+1–9 byter flik, Ctrl+F söker, Ctrl+U visar
 
 Varje låt har en liten omslagsbild av just den version som ligger i spellistan. Bilderna hämtas från YouTube och sparas i `~/.cache/topplistor_sv/`, så de hämtas bara en gång. Samma bilder syns i valrutan, där de gör det lättare att skilja originalet från remixer och covers. Med ▶ vid en låt lyssnar du på just den version som ligger i spellistan, eller söker efter låten om den inte har någon träff än. Varje låt syns med placering, förändring sedan förra veckan och hur väl sökträffen matchar. Med *Välj själv* öppnas en ruta där du väljer träff, söker på nytt eller hoppar över låten. Listor, radioordning och *Välj själv* sparas i samma `installningar.json` som `--spara` använder, så terminalen och appen har samma inställningar.
 
-Första gången appen startas installeras det som behövs, som Python-paketen och webbläsaren för inloggningen. Det tar några minuter, och under tiden visar ett fönster hur det går. Om något går fel visar fönstret vad som hände och har knappen **Försök igen**. Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./topplistor_sv_gui.sh --uninstall`.
+Första gången appen startas installeras det som behövs, som Python-paketen och webbläsaren för inloggningen. Det tar några minuter, och under tiden visar ett fönster hur det går. Om något går fel visar fönstret vad som hände och har knappen **Försök igen**. Senare starter går direkt till appen, och det som inte behövs för att visa fönstret görs i bakgrunden strax efter: inloggningen kontrolleras, statistiken och nya paketversioner hämtas, och saknas webbläsaren för inloggningen, till exempel efter en ny version av playwright, hämtas den. Synka och Logga in väntar tills den finns, och förloppet syns längst ned i sidopanelen. Saknas paketen eller är miljön trasig visas installationsfönstret igen. Appen kräver Pythons GTK-bindningar från systemet. Skriptet säger till om de saknas, och på Fedora installerar du dem med `sudo dnf install python3-gobject gtk4 libadwaita`. Ta bort appen ur programmenyn med `./topplistor_sv_gui.sh --uninstall`.
 
 Längst ned i sidopanelen, under **YouTube Music**, ser du om du är inloggad och med vilket konto. Där loggar du in, utan att behöva synka, eller ut. Utloggningen tar bort inloggningen från datorn, men inte dina spellistor, val eller inställningar. I terminalen loggar du ut med `./topplistor_sv.sh --logga-ut`.
+
+### Uppdatera appens paket
+
+Appen installerar några Python-paket själv, i mappen `.venv/`: ytmusicapi, playwright och det de behöver. De uppdateras inte med `dnf` eller Flatpak, så appen kollar själv, högst en gång per dygn, om det finns nya versioner. Särskilt ytmusicapi är viktig att hålla uppdaterad, eftersom den rättas när YouTube Music ändrar något. Finns det nya versioner visas en smal banner överst i appen. Tryck **Visa** för att se versionerna, och **Uppdatera** för att uppdatera dem. Appen stängs då, ett fönster visar förloppet och appen startar igen när det är klart. **Inte nu** gömmer bannern tills appen startas nästa gång. Paket som systemet har installerat, som requests och GTK-bindningarna, rör appen inte. De uppdateras med systemet som vanligt.
+
+Synkar du automatiskt får du också en skrivbordsnotis, en gång per ny version. I terminalen:
+
+```sh
+./topplistor_sv.sh --kolla-paket      # visa om det finns nya versioner
+./topplistor_sv.sh --uppdatera-paket  # uppdatera dem
+```
 
 ### Flytta till en annan dator
 
@@ -99,7 +110,20 @@ Synken körs då med dina sparade inställningar (listor och radioordning) av en
 
 De flesta körningar gör ingenting, utan att hämta något alls. Sverigetopplistan publicerar veckans listor på fredagar. Svensktoppen sänds söndagar kl. 11–13, och låtlistan är komplett först efter sändningen. En lista räknas därför som väntad först från kl. 14 den dagen, och bara tills den är synkad. Är listan inte publicerad än försöker synken igen vid nästa körning, utan att röra YouTube Music. En vanlig vecka blir det alltså bara några få hämtningar per lista.
 
-En schemalagd synk frågar aldrig och öppnar aldrig något fönster. Osäkra träffar läggs till som vanligt, och du får en skrivbordsnotis när en spellista har uppdaterats. Har inloggningen gått ut får du en notis om att öppna appen och logga in igen. Loggen från körningarna ser du med `journalctl --user -u topplistor_sv`.
+En schemalagd synk frågar aldrig och öppnar aldrig något fönster. Osäkra träffar läggs till som vanligt, och du får en skrivbordsnotis när en spellista har uppdaterats. Har inloggningen gått ut får du en notis om att öppna appen och logga in igen.
+
+Timern och loggen når du med `systemctl` och `journalctl`. De tillhör ditt konto, så alla kommandon behöver `--user`:
+
+```sh
+systemctl --user list-timers topplistor_sv.timer     # nästa och senaste körning
+systemctl --user status topplistor_sv.service        # hur senaste körningen slutade
+journalctl --user -u topplistor_sv -n 30             # de 30 senaste raderna i loggen
+journalctl --user -u topplistor_sv --since today     # dagens körningar
+journalctl --user -u topplistor_sv -f                # följ loggen medan den kör
+systemctl --user start topplistor_sv.service         # kör en schemalagd synk direkt
+```
+
+Nästa körning ligger ofta en bit efter 14:00 eller 20:00, eftersom timern lägger till en slumpmässig fördröjning på upp till tio minuter. Står det "Ingen ny lista väntas än, inget att göra." i loggen har inga nya listor kommit sedan förra synken. Rader som "BEWARE: your OS is not officially supported by Playwright" är ofarliga varningar från Playwright om att distributionen inte är Ubuntu.
 
 ### Begränsa Singlar
 
@@ -288,7 +312,7 @@ Flaggan går att kombinera med `--dry-run` om du vill prova utan att ändra spel
 | `topplistor_sv.sh` | Det enda du behöver köra i terminalen. Installerar beroenden vid behov och startar synken. |
 | `topplistor_sv.py` | Själva synken. |
 | `topplistor_sv_gui.sh`, `topplistor_sv_gui.py` | Appen. |
-| `topplistor_sv_setup.py` | Fönstret som visar förloppet när appen installerar det som behövs första gången. |
+| `topplistor_sv_setup.py` | Fönstret som visar förloppet när appen installerar det som behövs första gången, eller uppdaterar sina paket. |
 | `topplistor_sv.svg` | Appens ikon. |
 | `requirements.txt` | Python-paket som behövs. |
 | `browser-profile/` | Skapas vid första körningen och innehåller din inloggning. **Dela den aldrig.** Den finns i `.gitignore`. |

@@ -4,10 +4,15 @@
 Körs av topplistor_sv_gui.sh med systemets Python (som har GTK), innan appen startar.
 Finns allt redan avslutas skriptet direkt utan att visa något.
 
+Med --uppdatera uppdateras i stället appens egna paket till de senaste
+versionerna, och webbläsaren om den nya playwright vill ha en annan. Det startar
+appen när du väljer Uppdatera i den.
+
 Slutkoder: 0 = klart, 1 = misslyckades eller avbröts, 3 = installationen pågår redan
 i ett annat fönster (som då har visats i stället).
 """
 
+import json
 import os
 import re
 import shutil
@@ -50,7 +55,16 @@ STEPS = {
 }
 
 
-def commands(step):
+def outdated():
+    """Namnen på paketen i appens miljö som har nyare versioner. Bara de
+    uppdateras, så att paket som systemet har installerat lämnas åt systemet."""
+    out = subprocess.run([str(PYTHON), "-m", "pip", "list", "--local", "--outdated",
+                          "--format=json", "--disable-pip-version-check"],
+                         capture_output=True, text=True, timeout=120, check=True).stdout
+    return [p["name"] for p in json.loads(out)]
+
+
+def commands(step, update=False):
     if step == "venv":
         shutil.rmtree(VENV, ignore_errors=True)
         # Appen behöver systemets GTK-bindningar, så miljön ser systemets paket.
@@ -58,12 +72,15 @@ def commands(step):
     if step == "paket":
         pip = [str(PYTHON), "-m", "pip", "--disable-pip-version-check", "install",
                "--progress-bar", "off"]
+        if update:
+            names = outdated()
+            return [pip + ["--upgrade", *names]] if names else []
         return [pip + ["--upgrade", "pip"],
                 pip + ["-r", str(HERE / "requirements.txt")]]
     return [[str(PLAYWRIGHT), "install", "chromium"]]
 
 
-def run_gui(steps):
+def run_gui(steps, update=False):
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
@@ -92,9 +109,12 @@ def run_gui(steps):
             title.add_css_class("title-1")
             box.append(title)
 
+            self.intro = ("Uppdaterar appens paket. Appen startar igen när det är klart."
+                          if update else
+                          "Gör i ordning allt som appen behöver. Det görs bara första "
+                          "gången och kan ta några minuter.")
             self.message = Gtk.Label(
-                label="Gör i ordning allt som appen behöver. Det görs bara första "
-                      "gången och kan ta några minuter.",
+                label=self.intro,
                 wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=44)
             self.message.add_css_class("dim-label")
             box.append(self.message)
@@ -167,8 +187,7 @@ def run_gui(steps):
             self.buttons.set_visible(False)
             self.message.remove_css_class("error")
             self.message.add_css_class("dim-label")
-            self.message.set_label("Gör i ordning allt som appen behöver. Det görs bara "
-                                   "första gången och kan ta några minuter.")
+            self.message.set_label(self.intro)
             for state in self.states.values():
                 if state.get_visible_child_name() != "klar":
                     state.set_visible_child_name("vantar")
@@ -224,7 +243,13 @@ def run_gui(steps):
                 self.pulsing = True
                 GLib.idle_add(self.bar.set_fraction, 0)
                 GLib.idle_add(self.detail.set_label, STEPS[step][1])
-                for cmd in commands(step):
+                try:
+                    cmds = commands(step, update)
+                except (OSError, ValueError, subprocess.SubprocessError) as e:
+                    GLib.idle_add(self.append, f"{e}\n")
+                    GLib.idle_add(self.failed, step)
+                    return
+                for cmd in cmds:
                     GLib.idle_add(self.append, "$ " + " ".join(cmd) + "\n")
                     try:
                         self.proc = subprocess.Popen(
@@ -257,9 +282,12 @@ def run_gui(steps):
             self.detail.set_label("")
             self.message.remove_css_class("dim-label")
             self.message.add_css_class("error")
-            self.message.set_label(f"Det gick inte att installera: {STEPS[step][0].lower()}. "
+            verb = "uppdatera" if update else "installera"
+            after = (" Stänger du fönstret startar appen med de paket du har."
+                     if update else "")
+            self.message.set_label(f"Det gick inte att {verb}: {STEPS[step][0].lower()}. "
                                    "Kontrollera internetanslutningen och försök igen. "
-                                   "Detaljerna nedan visar vad som hände.")
+                                   f"Detaljerna nedan visar vad som hände.{after}")
             self.expander.set_expanded(True)
             self.buttons.set_visible(True)
 
@@ -301,6 +329,10 @@ def run_gui(steps):
 
 
 def main():
+    if "--uppdatera" in sys.argv[1:]:
+        if not venv_ready():
+            return 0  # Inget att uppdatera; den vanliga installationen tar hand om det.
+        return run_gui(["paket", "webblasare"], update=True)
     needed = []
     if not venv_ready():
         needed = ["venv", "paket", "webblasare"]

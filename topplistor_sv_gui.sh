@@ -24,6 +24,8 @@ Sverigetopplistan till spellistor på YouTube Music. Utan flagga startas appen.
 Flaggor:
   --install     lägg till Topplistor SV bland dina program, med ikon
   --uninstall   ta bort Topplistor SV från dina program igen
+  --uppdatera   uppdatera appens Python-paket och starta sedan appen
+  --reparera    installera om det som saknas och starta sedan appen
   -h, --help    visa den här hjälpen
 
 Allt annat, som listor, radioordning och Välj själv, ställer du in i appen.
@@ -65,6 +67,12 @@ DESKTOP
         echo "Topplistor SV är borttagen från dina program."
         exit
         ;;
+    --uppdatera)
+        update=1
+        ;;
+    --reparera)
+        repair=1
+        ;;
     "")
         ;;
     *)
@@ -74,6 +82,13 @@ DESKTOP
         ;;
 esac
 
+
+# Finns miljön startar appen direkt, utan att vänta på någon kontroll.
+# Webbläsaren kontrolleras i appen, i bakgrunden. Saknas paketen startar
+# appen om skriptet med --reparera.
+if [[ -z ${update-} && -z ${repair-} && -x .venv/bin/python ]]; then
+    exec .venv/bin/python topplistor_sv_gui.py
+fi
 
 if ! python3 -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')" 2>/dev/null; then
     echo "GTK 4 och libadwaita för Python saknas. Installera dem först:"
@@ -89,6 +104,14 @@ if ! python3 -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version
     exit 1
 fi
 
+# Uppdatera i appen startar om den med --uppdatera. Går uppdateringen inte
+# startar appen ändå, med paketen du har.
+if [[ ${update-} ]]; then
+    status=0
+    python3 topplistor_sv_setup.py --uppdatera || status=$?
+    [[ $status == 3 ]] && exit 0  # appen är fortfarande öppen
+fi
+
 # Första gången installeras allt som behövs, i ett fönster som visar förloppet.
 # Finns allt redan avslutas det direkt utan att visa något.
 status=0
@@ -99,4 +122,4 @@ case $status in
     *) exit "$status" ;;
 esac
 
-exec .venv/bin/python topplistor_sv_gui.py
+exec env TOPPLISTOR_SV_REPARERAD=1 .venv/bin/python topplistor_sv_gui.py
