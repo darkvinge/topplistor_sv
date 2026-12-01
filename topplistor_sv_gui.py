@@ -137,6 +137,12 @@ class GuiReporter:
     def message(self, text):
         on_main(self.win.on_message, text)
 
+    def warn(self, text):
+        # Står kvar på listans sida, och syns som notis även om du tittar på
+        # en annan lista.
+        on_main(self.win.on_message, text)
+        on_main(self.win.toast, "Varning: " + text.split(". ")[0] + ".")
+
     def chart_started(self, name):
         self.check()
         on_main(self.win.on_chart_started, name)
@@ -1530,6 +1536,7 @@ class Window(Adw.ApplicationWindow):
                 self.show_saved([name])
                 return GLib.SOURCE_CONTINUE
             self.show_collections()
+            self.watch_history()
             self.start_background()
             return GLib.SOURCE_REMOVE
 
@@ -1538,6 +1545,42 @@ class Window(Adw.ApplicationWindow):
             self.disconnect(handler)
             GLib.idle_add(step, priority=GLib.PRIORITY_LOW)
         handler = self.connect("map", begin)
+
+    @staticmethod
+    def history_signature(history):
+        """Det i de sparade listorna som syns i flikarna: vecka och låtar."""
+        return {name: (entry.get("date"), entry.get("tracks"), entry.get("limit"))
+                for name, entry in history.items() if isinstance(entry, dict)}
+
+    def watch_history(self):
+        """Den automatiska synken kan köra medan appen är öppen. När den har
+        sparat en ny lista visas den här också, utan att appen startas om."""
+        self.history_seen = self.history_signature(dl.load_history())
+        self.history_timer = 0
+        self.history_monitor = Gio.File.new_for_path(str(dl.HISTORY_FILE)).monitor_file(
+            Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self.history_monitor.connect("changed", self.on_history_changed)
+
+    def on_history_changed(self, *_):
+        # Filen skrivs i flera steg. Vänta tills det har varit tyst en stund.
+        if self.history_timer:
+            GLib.source_remove(self.history_timer)
+        self.history_timer = GLib.timeout_add(1000, self.reload_history)
+
+    def reload_history(self):
+        self.history_timer = 0
+        history = dl.load_history()
+        if not history or self.reporter:
+            # Halvskriven fil, eller appens egen synk, som redan visar listorna.
+            return GLib.SOURCE_REMOVE
+        seen, self.history_seen = self.history_seen, self.history_signature(history)
+        changed = [name for name, value in self.history_seen.items()
+                   if name in CHARTS_BY_NAME and seen.get(name) != value]
+        if changed:
+            self.show_saved(changed, keep=True)
+            self.refresh_collections()
+            self.refresh_stats()
+        return GLib.SOURCE_REMOVE
 
     def show_saved(self, names, keep=False):
         """Visar de sparade listorna för names. Med keep behålls rullningen."""
@@ -2486,6 +2529,9 @@ class Window(Adw.ApplicationWindow):
 
     def on_finished(self, error, args):
         self.reporter = None
+        # Listorna synken sparade visas redan, så de ska inte läsas in igen.
+        if hasattr(self, "history_seen"):
+            self.history_seen = self.history_signature(dl.load_history())
         self.refresh_collections()
         self.set_list_buttons(True)
         self.set_choices_editable(True)

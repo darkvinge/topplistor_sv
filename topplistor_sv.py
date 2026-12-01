@@ -38,10 +38,11 @@ STL_URL = "https://sverigetopplistan.se/chart/{id}/?dspy={year}&dspp={week}"
 # lista kommer (0 = måndag) och en schemalagd synk väntar den från kl. READY_HOUR.
 CHARTS = {
     # Sänds i P4 söndagar kl. 11–13. Låtlistan fylls på under sändningen, så
-    # den är komplett först efteråt. Veckans tre bubblare spelas också men är
-    # inte med på listan.
+    # den är komplett först efteråt. Den har också veckans bubblare och ibland
+    # återblickar, så listan och ordningen tas från topplistan på
+    # sverigesradio.se (toplist), se use_toplist.
     "svensktoppen": {"name": "Svensktoppen", "playlist": "Svensktoppen", "source": "sr",
-                     "program_id": 2023, "bubblers": 3, "weekday": 6},
+                     "program_id": 2023, "weekday": 6, "toplist": True},
     # Sverigetopplistan publicerar veckans listor på fredagar.
     # limit är inställningen för hur många av listans låtar som tas med.
     "singlar": {"name": "Singlar", "playlist": "Sverigetopplistan Singlar",
@@ -115,23 +116,147 @@ def sr_get(path, **params):
         raise NetworkError("Kunde inte hämta listan från Sveriges Radio.") from e
 
 
-def fetch_chart(chart, ui):
+def fetch_chart(chart, ui, wait=False):
     """Returnerar (datum, [(artist, titel), ...]) med ettan först, eller None
     om ingen lista finns. Datumet är t.ex. "22 november 2026" för Sveriges
-    Radio och "vecka 47 2026" för Sverigetopplistan."""
+    Radio och "vecka 47 2026" för Sverigetopplistan. Med wait (schemalagd
+    synk) blir det None även om Svensktoppens topplista inte är uppdaterad än,
+    så att nästa körning försöker igen."""
     if chart["source"] == "stl":
         return fetch_stl_chart(chart, ui)
-    return fetch_sr_chart(chart, ui)
+    return fetch_sr_chart(chart, ui, wait)
 
 
-def fetch_sr_chart(chart, ui):
+def fetch_sr_chart(chart, ui, wait=False):
     """Svensktoppen från Sveriges Radios öppna API."""
     episodes = sr_get("episodes/index", programid=chart["program_id"],
                       size=EPISODES_TO_TRY).get("episodes", [])
-    return sr_list(chart, episodes, ui)
+    return sr_list(chart, episodes, ui, wait=wait)
 
 
-def sr_list(chart, episodes, ui, before=None):
+def warn(ui, text):
+    """Ett meddelande som du bör se även efter en schemalagd synk."""
+    getattr(ui, "warn", ui.message)(text)
+
+
+# Topplistan på sverigesradio.se, som till skillnad från API:ets låtlista
+# skiljer på listan och veckans bubblare. Den finns inte i API:et.
+SR_TOPLIST_URL = "https://www.sverigesradio.se/topplista.aspx"
+# Så länge efter sändningen väntar en schemalagd synk på att topplistan har
+# veckans lista. Sedan tas alla låtar som spelades med i stället.
+TOPLIST_WAIT = timedelta(days=2)
+# Veckor på listan enligt topplistan: {datum: {låt: veckor}}, se chart_stats.
+_sr_weeks = {}
+
+
+def sr_toplist(program_id, day):
+    """Topplistan för sändningen day från sverigesradio.se: {"date",
+    "list": [("artist - titel", veckor), ...] med ettan först, "bubblers":
+    ["artist - titel", ...]}. None om sidan inte gick att läsa, t.ex. för att
+    den har gjorts om. Kastar NetworkError om den inte gick att hämta."""
+    try:
+        response = requests.get(SR_TOPLIST_URL, timeout=30,
+                                params={"programid": program_id, "date": day.isoformat()},
+                                headers={"User-Agent": "Mozilla/5.0"})
+        response.raise_for_status()
+    except requests.RequestException as e:
+        raise NetworkError("Kunde inte hämta topplistan från Sveriges Radio.") from e
+    page = response.text
+
+    def text(fragment):
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+    shown = re.search(r"<title>[^<]*?(\d{4}-\d{2}-\d{2})", page)
+    listed, _, rest = page.partition("track-contender-title")
+    entries = []
+    for item in re.findall(r'<li class="track">(.*?)</li>', listed, re.S):
+        pos = re.search(r'track__ranking-current">(.*?)</div>', item, re.S)
+        name = re.search(r'track__title">(.*?)</span>', item, re.S)
+        weeks = re.search(r'track__time-on-list">\s*(\d+)\s*v', item)
+        if pos and name:
+            entries.append((text(pos.group(1)), text(name.group(1)),
+                            int(weeks.group(1)) if weeks else None))
+    if (not shown or not entries
+            or [pos for pos, _, _ in entries] != [str(n) for n in range(1, len(entries) + 1)]
+            or any(" - " not in name for _, name, _ in entries)):
+        return None
+    try:
+        date = Date.fromisoformat(shown.group(1))
+    except ValueError:
+        return None
+    return {"date": date, "list": [(name, weeks) for _, name, weeks in entries],
+            "bubblers": [text(m) for m in re.findall(r'track-title">(.*?)</span>', rest, re.S)]}
+
+
+def toplist_tracks(entries, tracks):
+    """Topplistans låtar i listans ordning, med namnen från API:ets låtlista
+    tracks, som dina val och tidigare veckor använder. Topplistan skriver ofta
+    artisterna annorlunda, t.ex. "A & B" i stället för "B, A". En låt som inte
+    går att para ihop får topplistans namn. None om för få gick att para ihop,
+    för då har sidan troligen lästs fel."""
+    free, result, paired = list(tracks), [], 0
+    for name, _ in entries:
+        artist, title = (part.strip() for part in name.split(" - ", 1))
+        mine = {normalize(a) for a in split_artists(artist)}
+
+        def score(track):
+            same_title = max(similarity(title, track[1]),
+                             similarity(strip_version(title), strip_version(track[1])))
+            theirs = {normalize(a) for a in split_artists(track[0])}
+            return same_title + (0.5 if mine & theirs else 0)
+
+        best = max(free, key=score, default=None)
+        if best and score(best) >= 1.35:
+            free.remove(best)
+            result.append(best)
+            paired += 1
+        else:
+            result.append((artist, title))
+    return result if paired * 2 >= len(entries) else None
+
+
+def use_toplist(chart, date, tracks, ui, wait):
+    """Svensktoppens låtar enligt topplistan på sverigesradio.se: listan i
+    rätt ordning, utan veckans bubblare och andra låtar som spelades. Går
+    topplistan inte att använda tas alla låtar som spelades med, i den
+    ordning de spelades, med en varning. ui None betyder en tidigare vecka,
+    utan meddelanden. Ger None om en schemalagd synk (wait) ska vänta på att
+    topplistan uppdateras."""
+    day = parse_date(date)
+    try:
+        page = sr_toplist(chart["program_id"], day)
+        fetched = True
+    except NetworkError:
+        page, fetched = None, False
+    listed = toplist_tracks(page["list"], tracks) if page else None
+    if listed is not None and page["date"] == day:
+        _sr_weeks[date] = {choice_key(a, t): weeks
+                           for (a, t), (_, weeks) in zip(listed, page["list"]) if weeks}
+        skipped = [t for t in tracks if t not in listed]
+        if ui and skipped:
+            ui.message("Hoppar över låtar som inte är med på listan, som veckans bubblare: "
+                       + ", ".join(f"{a} - {t}" for a, t in skipped))
+        return listed
+    if ui is None:
+        return tracks
+    waiting = wait and Date.today() <= day + TOPLIST_WAIT
+    if not fetched or listed is not None:
+        # Sidan gick inte att nå, eller har inte veckans lista än.
+        if waiting:
+            ui.message("Svensktoppens topplista på sverigesradio.se gick inte att nå eller "
+                       "har inte veckans lista än. Försöker igen vid nästa körning.")
+            return None
+        warn(ui, "Svensktoppens topplista på sverigesradio.se gick inte att nå eller har "
+                 "inte veckans lista än. Alla låtar som spelades tas med, även veckans "
+                 "bubblare. Synka Svensktoppen med tvingad uppdatering senare.")
+    else:
+        warn(ui, "Kunde inte läsa Svensktoppens topplista på sverigesradio.se. Sidan kan "
+                 "ha gjorts om, och då behöver sr_toplist i topplistor_sv.py rättas. Tills "
+                 "dess tas alla låtar som spelades med, även veckans bubblare.")
+    return tracks
+
+
+def sr_list(chart, episodes, ui, before=None, wait=False):
     """(datum, [(artist, titel), ...]) för det senaste avsnittet som har en
     låtlista, eller None. Med before tas det senaste avsnittet som sändes
     före det datumet, alltså förra veckans lista.
@@ -163,26 +288,17 @@ def sr_list(chart, episodes, ui, before=None):
             tracks.append((s["artist"], s["title"]))
 
     date = episode_date(episode)
-    if chart["bubblers"]:
-        # Avsnittslistan saknar avsnittstexten, så den hämtas separat. Meningen
-        # om bubblare står ibland i dagens andra avsnitt, t.ex. en webbartikel.
-        same_day = [e for e in episodes if episode_date(e) == date]
-        texts = [sr_get("episodes/get", id=e["id"]).get("episode", {}).get("text")
-                 for e in same_day]
-        bubblers = find_bubblers(texts, tracks, chart["bubblers"])
-        if not before and bubblers:
-            ui.message("Hoppar över veckans bubblare: "
-                       + ", ".join(f"{a} - {t}" for a, t in bubblers))
-        elif not before:
-            ui.message("Kunde inte avgöra vilka som är bubblare, tar med alla låtar.")
-        tracks = [t for t in tracks if t not in bubblers]
+    if chart.get("toplist"):
+        tracks = use_toplist(chart, date, tracks, None if before else ui, wait)
+        if tracks is None:
+            return None
     return date, tracks
 
 
 def fetch_previous(chart, date):
     """Listan veckan före date, hämtad från källan: {"date", "tracks"} eller
     None. Hämtas i stället för att lita på den sparade historiken, som kan
-    sakna en vecka eller innehålla Svensktoppens bubblare."""
+    sakna en vecka."""
     if chart["source"] == "stl":
         _, week, year = date.split()
         year, week, _ = (Date.fromisocalendar(int(year), int(week), 1)
@@ -195,7 +311,8 @@ def fetch_previous(chart, date):
         found = sr_list(chart, episodes, None, before=date)
     if not found:
         return None
-    return {"date": found[0], "tracks": found[1], "fetched": True}
+    return {"date": found[0], "tracks": found[1], "fetched": True,
+            **({"toplist": True} if chart.get("toplist") else {})}
 
 
 def fetch_stl_chart(chart, ui):
@@ -300,34 +417,6 @@ def episode_date(episode):
     ms = int(re.search(r"\d+", episode["publishdateutc"]).group())
     d = datetime.fromtimestamp(ms / 1000)
     return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
-
-
-def find_bubblers(texts, tracks, expected):
-    """Letar upp bubblarna i avsnittstexternas meningar om bubblare, t.ex.
-    "Bland bubblarna märks ”Låt” med A liksom ”Låt” med B och C (Låt).".
-    Returnerar dem bara om det blir exakt så många som förväntat, annars en
-    tom lista.
-
-    Titlarna inom citattecken jämförs först, eftersom en bubblares artist kan
-    ha en annan låt på listan. Annars jämförs artisterna."""
-    if isinstance(texts, str) or texts is None:
-        texts = [texts]
-    sentences = [s for text in texts
-                 for s in re.split(r"(?<=[.!?])\s+|\n", html.unescape(text or ""))]
-    bubbler_text = " ".join(s for s in sentences if "bubbl" in s.casefold())
-    if not bubbler_text:
-        return []
-
-    quoted = {normalize(q) for q in re.findall(r"[”“\"«»]([^”“\"«»]{2,}?)[”“\"«»]", bubbler_text)}
-    by_title = [t for t in tracks
-                if normalize(t[1]) in quoted or normalize(strip_version(t[1])) in quoted]
-    if len(by_title) == expected:
-        return by_title
-
-    padded = f" {normalize(bubbler_text)} "
-    by_artist = [t for t in tracks
-                 if any(f" {normalize(a)} " in padded for a in split_artists(t[0]))]
-    return by_artist if len(by_artist) == expected else []
 
 
 def login_value(cookies):
@@ -935,8 +1024,12 @@ def previous_for(chart, history, date):
     lista och sparas, så att samma vecka inte hämtar den igen. Går den inte
     att hämta används den sparade historiken."""
     saved = history.get(chart["name"]) or {}
-    if saved.get("date") == date and (saved.get("previous") or {}).get("fetched"):
-        return saved["previous"]
+    kept = saved.get("previous") or {}
+    # Svensktoppens förra vecka hämtas igen om den sparades med bubblarna,
+    # innan topplistan på sverigesradio.se användes.
+    if saved.get("date") == date and kept.get("fetched") and \
+            (kept.get("toplist") or not chart.get("toplist")):
+        return kept
     try:
         previous = fetch_previous(chart, date)
     except NetworkError:
@@ -986,7 +1079,7 @@ def remember_chart(history, name, date, tracks, previous, limit=None):
         entry["limit"] = limit
     if saved and saved["date"] == date:
         for key in ("synced", "fingerprint", "blocked", "videos", "reverse", "playlist_id",
-                    "matches", "stats", "stats_date"):
+                    "matches", "stats", "stats_date", "stats_toplist"):
             if key in saved:
                 entry[key] = saved[key]
     if previous:
@@ -1013,6 +1106,8 @@ def chart_stats(chart, date, tracks, previous, old_entry):
     varje låt. Sveriges Radio har den inte, så för Svensktoppen räknas den
     fram ur tidigare veckors listor, som veckor i rad på listan."""
     keys = [choice_key(a, t) for a, t in tracks]
+    if chart.get("toplist") and not old_entry.get("stats_toplist"):
+        old_entry = {}  # räknad med bubblarna, innan topplistan användes
     old = old_entry.get("stats") or {}
     same_week = old_entry.get("stats_date") == date
     on_previous = {choice_key(a, t) for a, t in (previous or {}).get("tracks", [])}
@@ -1030,7 +1125,7 @@ def chart_stats(chart, date, tracks, previous, old_entry):
         else:
             missing.append((pos, key))
     if not missing:
-        return stats
+        return sr_page_weeks(date, stats)
     if chart["source"] == "stl":
         _, week, year = date.split()
         ids = _stl_ids.get((chart["chart_id"], int(year), int(week)))
@@ -1047,6 +1142,15 @@ def chart_stats(chart, date, tracks, previous, old_entry):
                                   "first": value["first"] or date}
     else:
         stats.update(sr_backfill(chart, date, tracks, missing))
+    return sr_page_weeks(date, stats)
+
+
+def sr_page_weeks(date, stats):
+    """Topplistan på sverigesradio.se har antalet veckor på listan, även för
+    en låt som kommer tillbaka. Det används när det finns."""
+    for key, weeks in _sr_weeks.get(date, {}).items():
+        if key in stats:
+            stats[key] = {**stats[key], "weeks": weeks}
     return stats
 
 
@@ -1090,14 +1194,19 @@ def update_stats(chart, date, tracks, previous, old_entry, ui):
     if entry and entry.get("date") == date:
         entry["stats"] = stats
         entry["stats_date"] = date
+        if chart.get("toplist"):
+            entry["stats_toplist"] = True
         save_history(history)
     ui.chart_stats(chart["name"], stats)
 
 
-def needs_stats(entry):
-    """Saknar den sparade listan statistik för någon låt?"""
+def needs_stats(entry, chart):
+    """Saknar den sparade listan statistik för någon låt? Svensktoppens
+    statistik räknas om en gång om den räknades fram innan topplistan på
+    sverigesradio.se användes."""
     stats = entry.get("stats") or {}
-    return entry.get("stats_date") != entry.get("date") or len(stats) < len(entry["tracks"])
+    return (entry.get("stats_date") != entry.get("date") or len(stats) < len(entry["tracks"])
+            or bool(chart.get("toplist") and not entry.get("stats_toplist")))
 
 
 def refresh_stats(ui):
@@ -1106,7 +1215,7 @@ def refresh_stats(ui):
     YouTube Music, så det behövs ingen inloggning."""
     for chart in CHARTS.values():
         entry = load_history().get(chart["name"])
-        if entry and entry.get("tracks") and needs_stats(entry):
+        if entry and entry.get("tracks") and needs_stats(entry, chart):
             update_stats(chart, entry["date"], [tuple(t) for t in entry["tracks"]],
                          entry.get("previous"), entry, ui)
 
@@ -1246,6 +1355,9 @@ class ConsoleReporter:
     def message(self, text):
         print(text)
 
+    def warn(self, text):
+        print(f"Varning: {text}")
+
     def chart_stats(self, name, stats):
         pass
 
@@ -1313,7 +1425,7 @@ def sync_chart(get_yt, chart, args, choices, ui):
     anropas, så att inget görs där om listan inte har ändrats."""
     name = chart["name"]
     ui.chart_started(name)
-    fetched = fetch_chart(chart, ui)
+    fetched = fetch_chart(chart, ui, wait=args.schemalagd)
     if fetched is None:
         return
     date, full = fetched
@@ -1342,7 +1454,7 @@ def sync_chart(get_yt, chart, args, choices, ui):
     if not args.dry_run:
         remember_chart(history, name, date, full, previous, limit)
     # Statistiken hämtas även vid en provkörning, eftersom den inte rör YouTube Music.
-    if saved_entry.get("date") != date or needs_stats(saved_entry):
+    if saved_entry.get("date") != date or needs_stats(saved_entry, chart):
         update_stats(chart, date, full, previous, saved_entry, ui)
     else:
         ui.chart_stats(name, saved_entry["stats"])
@@ -2099,6 +2211,7 @@ class ScheduledReporter(ConsoleReporter):
     def __init__(self):
         super().__init__()
         self.updated = []
+        self.warnings = []
         self.uncertain = 0
         self.new = set()  # en låt som är ny på flera listor räknas en gång
 
@@ -2114,6 +2227,10 @@ class ScheduledReporter(ConsoleReporter):
 
     def playlist_updated(self, name, count):
         self.updated.append(f"{name}: {count} låtar")
+
+    def warn(self, text):
+        super().warn(text)
+        self.warnings.append(text)
 
 
 def notify(title, body):
@@ -2278,6 +2395,9 @@ def _run_scheduled(args):
         print(e)
         notify("Topplistorna kunde inte synkas", str(e))
         sys.exit(1)
+    finally:
+        if ui.warnings:
+            notify("Varning från Topplistor SV", "\n".join(ui.warnings))
     if ui.updated:
         body = "\n".join(ui.updated)
         if ui.new:

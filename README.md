@@ -209,17 +209,22 @@ Låtar som ligger kvar på samma placering visas inte. Jämförelsen gäller pla
 
 Förra veckans lista hämtas från källan, alltså Sveriges Radios föregående avsnitt eller Sverigetopplistans sida för förra veckan. Det görs en gång per ny lista, och resultatet sparas i `tidigare-listor.json`. Förändringarna visas därför redan första gången, och de blir rätt även om du har missat att synka en vecka. Går det inte att hämta jämförs det med den sparade listan. Provkörningar med `--dry-run` visar förändringarna men sparar ingenting.
 
-För Svensktoppen är jämförelsen bara så bra som detekteringen av bubblare. En vecka där bubblarna inte gick att avgöra innehåller också bubblarna, och då kan de synas som "ut" veckan efter.
-
 #### Veckor på listan och högsta placering
 
 I appen visas efter artisten hur länge låten har legat på listan och dess högsta placering, till exempel *Sia · 38 veckor · som bäst 5*. Håll muspekaren över låten för att se när den kom in på listan. Sverigetopplistan har statistiken för varje låt, och den hämtas därifrån. Sveriges Radio har ingen sådan statistik, så för Svensktoppen räknas den fram ur tidigare veckors listor, upp till ett år bakåt. Där är det veckor i rad på listan.
 
 Första synken hämtar statistiken för alla låtar. Den tar några sekunder för Sverigetopplistan och lite längre för Svensktoppen. Sedan räknas den upp vecka för vecka, så bara nya låtar behöver hämtas. Statistiken sparas i `tidigare-listor.json`.
 
-### Svensktoppens bubblare
+### Svensktoppen och bubblarna
 
-I Svensktoppen spelas också veckans tre bubblare, som inte är med på listan. Sveriges Radios låtlista skiljer inte på dem, så skriptet letar i avsnittstexterna från samma dag efter meningen om bubblare, till exempel *"Bland bubblarna märks ”Lyser Kärleken Vägen Hem” med Åsa Jinder & Lisa Nilsson liksom ”Vi Kommer Från Världen” med Lars Winnerbäck …"*. Titlarna inom citattecken jämförs först, eftersom en bubblares artist kan ha en annan låt på listan. Annars jämförs artisterna. Hittar skriptet exakt tre låtar hoppas de över. Annars tas alla låtar med, eftersom det inte går att avgöra vilka som är bubblare. Avsnittstexten nämner inte alltid bubblarna.
+I Svensktoppen spelas också veckans tre bubblare, och ibland återblickar, som inte är med på listan. Sveriges Radios API har bara låtlistan för sändningen, som inte skiljer på dem. Därför läser synken också [Svensktoppens topplista](https://www.sverigesradio.se/topplista.aspx?programid=2023) på sverigesradio.se, som har listans tio låtar med riktiga placeringar och bubblarna för sig. Spellistan får listans låtar i listans ordning, och synken säger vilka låtar den hoppar över. Topplistan skriver ibland artisterna annorlunda än API:et, till exempel "A & B" i stället för "B, A". Låtarna paras därför ihop, och namnen från API:et behålls, så att dina val och tidigare veckor fortsätter att gälla. Antalet veckor på listan tas också från topplistan.
+
+Går topplistan inte att använda slutar synken inte fungera. I stället tas alla låtar som spelades med, i den ordning de spelades, och du får en varning:
+
+- **Sidan går inte att läsa**, till exempel för att Sveriges Radio har gjort om den. Varningen kommer varje gång tills läsningen i `sr_toplist` är rättad.
+- **Sidan går inte att nå eller har inte veckans lista än.** En schemalagd synk väntar då och försöker igen vid nästa körning, i upp till två dagar efter sändningen. En synk du startar själv tar med alla låtar direkt. Synka Svensktoppen med tvingad uppdatering när topplistan är uppdaterad.
+
+Efter en schemalagd synk kommer varningen som skrivbordsnotis, i appen visas den på listans sida och i terminalen som en rad som börjar med "Varning:".
 
 ### Matchning
 
