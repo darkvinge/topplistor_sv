@@ -34,7 +34,8 @@ APP_ID = dl.APP_ID
 VERSION = "1.0"
 # Inställningar som sparas i installningar.json, precis som med --spara.
 # Tvinga och provkörning gäller bara en körning i taget.
-SAVED_KEYS = ("listor", "radioordning", "valj", "direkt", "singlar_topp", "samlad", "nya")
+SAVED_KEYS = ("listor", "radioordning", "valj", "direkt", "singlar_topp", "samlad", "nya",
+              "jul")
 # Den samlade spellistan, i samma form som en lista så att samma kod kan spela den.
 # Flikar som samlar låtar från listorna du synkar. key är reglaget som slår på
 # dem, och spellistan har samma namn som name.
@@ -47,7 +48,19 @@ COLLECTIONS = [
      "only_new": True, "update": dl.update_new,
      "subtitle": "{n} nya låtar sedan förra veckan från {names}",
      "empty": "Inga nya låtar sedan förra veckan på listorna du synkar."},
+    {"key": "jul", "name": dl.CHRISTMAS, "tab": "Jul", "title": "Jullåtar",
+     "only_new": False, "christmas": True, "update": dl.update_christmas,
+     "subtitle": "{n} jullåtar från {names}, utan dubbletter",
+     "empty": "Inga jullåtar här än. Välj Hoppa över tillfälligt → Över julen i en "
+              "jullåts meny, så hamnar den här i stället för i de andra spellistorna."},
 ]
+
+
+def in_season(collection):
+    """Jullåtarna visas bara november till januari, se dl.christmas_season."""
+    return not collection.get("christmas") or dl.christmas_season()
+
+
 # Listorna efter namn, som flikarna heter.
 CHARTS_BY_NAME = {chart["name"]: chart for chart in dl.CHARTS.values()}
 
@@ -1467,12 +1480,14 @@ class Window(Adw.ApplicationWindow):
         history, choices, blocked = dl.load_history(), dl.load_choices(), dl.load_blocked()
         for collection in COLLECTIONS:
             page = self.collection_pages[collection["key"]]
-            on = self.state[collection["key"]]
+            on = self.state[collection["key"]] and in_season(collection)
             self.stack.get_page(page).set_visible(on)
             if not on:
                 continue
+            christmas = collection.get("christmas", False)
             songs, names = dl.combined_songs(self.state["listor"],
-                                             only_new=collection["only_new"])
+                                             only_new=collection["only_new"],
+                                             christmas=christmas)
             if not songs:
                 page.show_message(collection["empty"])
                 page.finish(collection["empty"])
@@ -1483,8 +1498,16 @@ class Window(Adw.ApplicationWindow):
             for position, song in enumerate(songs, 1):
                 row = page.rows[position]
                 row.info = " · ".join(f"{name} {pos}" for name, pos in song["sources"])
-                matches = (history.get(song["sources"][0][0]) or {}).get("matches") or {}
-                self.restore_state(row, choices, blocked, matches)
+                source = history.get(song["sources"][0][0]) or {}
+                if christmas:
+                    # Jullåtarna hoppas över på listorna, men inte här.
+                    # En vald version visas som ditt val.
+                    self.restore_state(row, {k: {"videoId": v["videoId"],
+                                                 "match": v.get("match")}
+                                             for k, v in choices.items() if v.get("videoId")},
+                                       blocked, source.get("christmas_videos") or {})
+                else:
+                    self.restore_state(row, choices, blocked, source.get("matches") or {})
                 if row.state is None:
                     row.set_match(None)  # visar källraden även utan sparad matchning
                 row.set_video(song["video"])
@@ -1513,6 +1536,7 @@ class Window(Adw.ApplicationWindow):
                 message = collection["update"](yt, self.state["listor"])
                 on_main(self.toast, f"Uppdaterade {message}." if message
                         else f"{collection['name']} är redan aktuell.")
+                on_main(self.refresh_collections)  # t.ex. jullåtar som just söktes fram
             except Exception as e:  # noqa: BLE001 – visa felet i stället för att tyst misslyckas
                 on_main(self.toast, f"Kunde inte uppdatera {collection['name']}: {e}")
         threading.Thread(target=work, daemon=True).start()
@@ -1531,7 +1555,7 @@ class Window(Adw.ApplicationWindow):
         for name in names:
             self.pages[name].show_loading("Läser in…")
         for collection in COLLECTIONS:
-            if self.state[collection["key"]]:
+            if self.state[collection["key"]] and in_season(collection):
                 self.collection_pages[collection["key"]].show_loading("Läser in…")
         order = sorted(names, key=lambda name: name != first) + [None]
 
@@ -1807,6 +1831,8 @@ class Window(Adw.ApplicationWindow):
             (self.synced_box if active else self.unsynced_box).append(widget)
             unsynced += not active
         for collection in COLLECTIONS:
+            if not in_season(collection):
+                continue
             active = self.state[collection["key"]]
             widget = chip(collection["tab"], active,
                           lambda on, c=collection: self.later(self.on_collection, c, on))
@@ -1817,7 +1843,8 @@ class Window(Adw.ApplicationWindow):
             unsynced += not active
         if not self.state["listor"]:
             self.synced_box.append(Gtk.Label(label="Inga listor synkas", css_classes=["dim-label"]))
-        self.collections_heading.set_visible(any(self.state[c["key"]] for c in COLLECTIONS))
+        self.collections_heading.set_visible(any(self.state[c["key"]] and in_season(c)
+                                                 for c in COLLECTIONS))
         self.collections_box.set_visible(self.collections_heading.get_visible())
         self.unsynced.set_label(f"Ej synkat ({unsynced})")
         self.unsynced.set_visible(bool(unsynced))
@@ -1963,6 +1990,7 @@ class Window(Adw.ApplicationWindow):
             if error:
                 self.toast(error)
                 return
+            self.refresh_collections()  # t.ex. jullåtar som just söktes fram
             if messages:
                 self.toast("Uppdaterat: " + "; ".join(messages) + ".")
                 # Med topp N kan en ny låt ha kommit in under strecket.
@@ -2038,9 +2066,15 @@ class Window(Adw.ApplicationWindow):
             dl.save_choice(artist, title, chosen)
             match = dl.describe(chosen) if chosen else None
             key = dl.choice_key(artist, title)
+            # En jullåt får sin version men hoppas fortfarande över på listorna.
+            saved = dl.load_choices().get(key) or {}
+            christmas = self.collection_pages["jul"]
             for page in self.pages.values():
                 for row in page.rows.values():
                     if dl.choice_key(row.artist, row.song_title) == key:
+                        if saved.get("skip") and chosen and page is not christmas:
+                            row.set_state("skipped", saved.get("until"))
+                            continue
                         row.set_state("chosen" if chosen else "skipped", match)
                         row.set_video(chosen["videoId"] if chosen else None)
             self.changed("Valet är sparat.")

@@ -43,6 +43,8 @@ Vill du ha allt i en enda spellista slår du på **Samlat** i appen, eller kör 
 
 Med **Nya** i appen, eller `--nya`, skapas dessutom spellistan **Topplistor (veckans nya)**. Den innehåller bara låtarna som är nya sedan förra veckan på listorna du synkar, inte låtar som kommer tillbaka till en lista, och den har inga dubbletter. Den byggs utan egna sökningar. I appen har den en egen flik, **Nya**, som fungerar som Samlat, och spellistan skapas direkt när du slår på den eller spelar den. Notisen efter en automatisk synk talar också om hur många nya låtar det blev.
 
+Med **Jul** i appen, eller `--jul`, skapas spellistan **Topplistor (jul)** med låtarna på listorna som du hoppar över julen, alltså med **Hoppa över tillfälligt** → *Över julen, till och med 6 januari*. Då slipper du jullåtarna i listornas spellistor, i Samlat och i Nya, men har ändå en spellista med de populäraste jullåtarna. Den har samma ordning som Samlat och inga dubbletter. Eftersom synken inte söker låtar som hoppas över, söker spellistan själv fram jullåtarna, en gång per låt. Blir en träff fel väljer du **Välj annan låt…** i låtens meny under fliken **Jul**. Låten hoppas fortfarande över på listorna, och versionen du valde gäller även när den kommer tillbaka efter trettonhelgen. När julen är slut och inga låtar hoppas över längre lämnas spellistan som den är till nästa jul. Jul syns bara i november, december och januari. Resten av året är knappen och fliken dolda och spellistan uppdateras inte, men inställningen sparas till nästa jul.
+
 Vill du lyssna i samma ordning som när listan räknas ner i radio, med sista placeringen först och ettan sist, kör du med `-r` (`--radioordning`):
 
 ```sh
@@ -159,7 +161,7 @@ I appen blockerar du från låtens meny (⋮) eller under **Blockerade artister�
 
 Vill du bara blockera en enstaka låt väljer du **Blockera låten** i låtens meny, eller kör `./topplistor_sv.sh --blockera-lat "billie jean"`. Det sparas som ett val att hoppa över låten, så det syns och kan ångras under *Visa sparade val…*.
 
-Vill du bara slippa en låt ett tag, till exempel julmusik i november, väljer du **Hoppa över tillfälligt** i låtens meny: *I en vecka*, *I fyra veckor* eller, från oktober till trettonhelgen, *Över julen, till och med 6 januari*. Låten visas med till exempel **Till 6 januari** och kommer tillbaka i spellistan vid första synken efter det datumet. I terminalen lägger du till `--till` med ett datum eller ett antal veckor:
+Vill du bara slippa en låt ett tag, till exempel julmusik i november, väljer du **Hoppa över tillfälligt** i låtens meny: *I en vecka*, *I fyra veckor* eller, från november till trettonhelgen, *Över julen, till och med 6 januari*. Låten visas med till exempel **Till 6 januari** och kommer tillbaka i spellistan vid första synken efter det datumet. Har du slagit på **Jul** hamnar de låtar du hoppar över julen i spellistan **Topplistor (jul)** i stället. I terminalen lägger du till `--till` med ett datum eller ett antal veckor:
 
 ```sh
 ./topplistor_sv.sh --blockera-lat "last christmas" --till 2027-01-06

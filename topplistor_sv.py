@@ -61,6 +61,8 @@ SOURCES = {"sr": "Sveriges Radio", "stl": "Sverigetopplistan"}
 COMBINED = "Topplistor (samlad)"
 # Spellistan med bara veckans nya låtar från listorna du synkar.
 NEW = "Topplistor (veckans nya)"
+# Spellistan med låtarna du hoppar över julen, se christmas_songs.
+CHRISTMAS = "Topplistor (jul)"
 READY_HOUR = 14
 # Med topp N söks så här många låtar under strecket i förväg, se sync_chart.
 RESERVE = 10
@@ -81,7 +83,7 @@ BLOCKED_FILE = Path(__file__).with_name("blockerade.json")
 # Flaggornas standardvärden när inget är sparat.
 DEFAULTS = {"listor": list(CHARTS), "dry_run": False, "valj": False, "glom_val": False,
             "force": False, "radioordning": False, "direkt": False, "singlar_topp": 100,
-            "samlad": False, "nya": False}
+            "samlad": False, "nya": False, "jul": False}
 YTM_URL = "https://music.youtube.com"
 LOGIN_COOKIE = "__Secure-3PAPISID"
 LOGIN_TIMEOUT = 300  # sekunder
@@ -830,7 +832,14 @@ def load_choices():
         print(f"Kunde inte läsa {CHOICES_FILE.name}, struntar i sparade val.")
         return {}
     today = Date.today().isoformat()
-    return {k: v for k, v in choices.items() if v.get("until", today) >= today}
+    kept = {}
+    for key, value in choices.items():
+        if value.get("until", today) >= today:
+            kept[key] = value
+        elif value.get("videoId"):
+            # Överhoppningen är slut, men versionen du valde gäller.
+            kept[key] = {"videoId": value["videoId"], "match": value.get("match")}
+    return kept
 
 
 def short_date(iso):
@@ -848,14 +857,20 @@ def choice_text(value):
     return f"-> {value.get('match')}"
 
 
+def christmas_season(today=None):
+    """November till januari, då spellistan med jullåtarna och "över julen"
+    visas. Resten av året syns de inte."""
+    return (today or Date.today()).month in (11, 12, 1)
+
+
 def skip_periods(today=None):
     """Hur länge en låt kan hoppas över tillfälligt: [(text, datum), ...].
-    Under julsäsongen (oktober till trettonhelgen) finns "över julen", som
+    Under julsäsongen (november till trettonhelgen) finns "över julen", som
     gäller till och med 6 januari."""
     today = today or Date.today()
     periods = [("I en vecka", today + timedelta(days=7)),
                ("I fyra veckor", today + timedelta(days=28))]
-    if today.month >= 10 or (today.month == 1 and today.day < 6):
+    if christmas_season(today) and not (today.month == 1 and today.day >= 6):
         epiphany = Date(today.year + (today.month >= 10), 1, 6)
         periods.append(("Över julen, till och med 6 januari", epiphany))
     return [(text, when.isoformat()) for text, when in periods]
@@ -943,11 +958,22 @@ def blocked_by(artist, title, blocked):
 
 def save_choice(artist, title, result, until=None):
     """Sparar ditt val för en låt: en sökträff, eller None för att hoppa över.
-    Med until (ÅÅÅÅ-MM-DD) hoppas låten bara över till och med det datumet."""
+    Med until (ÅÅÅÅ-MM-DD) hoppas låten bara över till och med det datumet.
+
+    En tillfällig överhoppning behåller versionen du har valt, och att välja
+    version för en låt som hoppas över julen behåller överhoppningen. Versionen
+    används i spellistan med jullåtarna och när överhoppningen är slut."""
     choices = load_choices()
-    choices[choice_key(artist, title)] = (
-        {"skip": True, **({"until": until} if until else {})} if result is None else
-        {"videoId": result["videoId"], "match": describe(result)})
+    key = choice_key(artist, title)
+    old = choices.get(key) or {}
+    version = {"videoId": result["videoId"], "match": describe(result)} if result else \
+        {k: old[k] for k in ("videoId", "match") if k in old and until}
+    if result is None:
+        choices[key] = {"skip": True, **({"until": until} if until else {}), **version}
+    elif christmas_skip(old):
+        choices[key] = {**old, **version}
+    else:
+        choices[key] = version
     save_choices(choices)
 
 
@@ -1160,6 +1186,13 @@ def remember_chart(history, name, date, tracks, previous, limit=None, returning=
                 entry[key] = saved[key]
     if previous:
         entry["previous"] = previous
+    # Jullåtarnas videor gäller samma låt nästa vecka också, se christmas_songs.
+    keys = {choice_key(a, t) for a, t in tracks}
+    # En låt som inte hittades söks igen.
+    kept = {k: v for k, v in ((saved or {}).get("christmas_videos") or {}).items()
+            if k in keys and v.get("videoId")}
+    if kept:
+        entry["christmas_videos"] = kept
     history[name] = entry
     save_history(history)
 
@@ -1823,6 +1856,10 @@ def parse_args():
     parser.add_argument("--nya", action=on_off,
                         help=f"skapa även spellistan \"{NEW}\" med låtarna som är nya sedan "
                              "förra veckan på listorna du synkar")
+    parser.add_argument("--jul", action=on_off,
+                        help=f"skapa även spellistan \"{CHRISTMAS}\" med låtarna på listorna "
+                             "som du hoppar över julen, till och med 6 januari; gäller "
+                             "november till januari")
     parser.add_argument("--direkt", action=on_off,
                         help="med --blockera och --blockera-lat: ta bort låtarna ur "
                              "spellistorna direkt, utan att söka, i stället för vid nästa synk")
@@ -2056,18 +2093,73 @@ def new_keys(entry, choices, blocked):
     return {choice_key(a, t) for (a, t), was in zip(tracks, changes["was"]) if was is None}
 
 
-def combined_songs(listor, only_new=False):
+def christmas_skip(choice):
+    """Hoppas låten över julen, alltså till och med 6 januari?"""
+    until = (choice or {}).get("until") if (choice or {}).get("skip") else None
+    return bool(until) and until[5:] == "01-06"
+
+
+def christmas_songs(entry, choices, blocked):
+    """Låtarna på en lista som du hoppar över julen och som har en video:
+    [(låt, videoId, artist, titel, placering), ...]. Hela listan räknas, även
+    under strecket med topp N. Videorna söks fram av find_christmas_videos,
+    eftersom synken inte söker låtar som hoppas över."""
+    videos = entry.get("christmas_videos") or {}
+    songs = []
+    for position, (artist, title) in enumerate((tuple(t) for t in entry.get("tracks", [])), 1):
+        key = choice_key(artist, title)
+        choice = choices.get(key)
+        video = (choice or {}).get("videoId") or (videos.get(key) or {}).get("videoId")
+        if christmas_skip(choice) and video and not blocked_by(artist, title, blocked):
+            songs.append((key, video, artist, title, position))
+    return songs
+
+
+def find_christmas_videos(clients, listor):
+    """Söker video för jullåtarna på listor som inte har någon än och sparar
+    den i listans "christmas_videos": {låt: {"videoId", "score", "match"}}.
+    En låt som inte hittas sparas med videoId None, så att den inte söks
+    igen. Returnerar antalet sökningar."""
+    choices, blocked, searched = load_choices(), load_blocked(), 0
+    for chart in charts_for(listor):
+        entry = load_history().get(chart["name"]) or {}
+        known = entry.get("christmas_videos") or {}
+        wanted = [(a, t) for a, t in (tuple(x) for x in entry.get("tracks", []))
+                  if christmas_skip(choices.get(choice_key(a, t)))
+                  and not choices[choice_key(a, t)].get("videoId")
+                  and not blocked_by(a, t, blocked) and choice_key(a, t) not in known]
+        if not wanted:
+            continue
+        found = {}
+        for artist, title in wanted:
+            scored = search_songs(clients, artist, title)
+            searched += 1
+            result, score = scored[0] if scored else (None, 0)
+            found[choice_key(artist, title)] = {
+                "videoId": result["videoId"] if result else None, "score": score,
+                "match": describe(result) if result else None}
+        history = load_history()
+        saved = history.get(chart["name"])
+        if saved and saved.get("date") == entry.get("date"):
+            saved["christmas_videos"] = {**(saved.get("christmas_videos") or {}), **found}
+            save_history(history)
+    return searched
+
+
+def combined_songs(listor, only_new=False, christmas=False):
     """Låtarna i den samlade spellistan, i spellistans ordning, och namnen på
     listorna de kommer från. Varje låt är {"key", "video", "artist", "title",
     "sources": [(lista, placering), ...]}. Allas ettor kommer först, sedan
     allas tvåor, och en låt som finns på flera listor kommer med en gång.
-    Med only_new bara låtar som är nya på sin lista sedan förra veckan."""
+    Med only_new bara låtar som är nya på sin lista sedan förra veckan, och
+    med christmas bara låtarna du hoppar över julen."""
     history, choices, blocked = load_history(), load_choices(), load_blocked()
     per_chart = []
     for chart in charts_for(listor):
         entry = history.get(chart["name"]) or {}
         if entry.get("synced"):
-            songs = chart_songs(entry, choices, blocked)[0]
+            songs = (christmas_songs(entry, choices, blocked) if christmas
+                     else chart_songs(entry, choices, blocked)[0])
             if only_new:
                 fresh = new_keys(entry, choices, blocked)
                 songs = [song for song in songs if song[0] in fresh]
@@ -2108,12 +2200,26 @@ def update_new(yt, listor):
                             "(Topplistor SV)")
 
 
+def update_christmas(yt, listor):
+    """Uppdaterar spellistan med jullåtarna, låtarna på listor som du hoppar
+    över julen, i samma ordning och utan dubbletter som den samlade. Söker
+    först de jullåtar som inte har någon video. Finns inga jullåtar, t.ex.
+    efter trettonhelgen, lämnas spellistan som den är till nästa jul."""
+    find_christmas_videos([search_client(), yt], listor)
+    songs, names = combined_songs(listor, christmas=True)
+    if not songs:
+        return None
+    return write_collection(yt, CHRISTMAS, [song["video"] for song in songs],
+                            f"Jullåtarna från {', '.join(names)} (Topplistor SV)")
+
+
 def update_collections(yt, settings, listor=None):
-    """Uppdaterar den samlade spellistan och veckans nya, om de är påslagna.
-    Returnerar meddelandena."""
+    """Uppdaterar den samlade spellistan, veckans nya och jullåtarna, om de
+    är påslagna. Returnerar meddelandena."""
     listor = listor or settings.get("listor", DEFAULTS["listor"])
     get = settings.get if isinstance(settings, dict) else lambda k: getattr(settings, k, False)
-    updates = [(get("samlad"), update_combined), (get("nya"), update_new)]
+    updates = [(get("samlad"), update_combined), (get("nya"), update_new),
+               (get("jul") and christmas_season(), update_christmas)]
     return [m for on, update in updates if on for m in [update(yt, listor)] if m]
 
 
@@ -2310,8 +2416,8 @@ def run(args, ui):
         ui.message("Sparade val är borttagna.")
 
     charts = charts_for(args.listor)
-    collect = (getattr(args, "samlad", False) or getattr(args, "nya", False)) \
-        and not args.dry_run
+    collect = (getattr(args, "samlad", False) or getattr(args, "nya", False)
+               or (getattr(args, "jul", False) and christmas_season())) and not args.dry_run
     if args.schemalagd:
         # Låtar som kommer tillbaka och var okända vid synken, se refresh_returning.
         with suppress(Exception):
