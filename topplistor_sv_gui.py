@@ -70,6 +70,7 @@ CSS = """
 .move.up { color: var(--success-color); }
 .move.down { color: var(--error-color); }
 .move.new { color: var(--accent-color); }
+.move.back { color: var(--accent-color); opacity: 0.75; }
 .badge {
   font-size: 0.8em;
   font-weight: 700;
@@ -384,6 +385,10 @@ class TrackRow(Adw.ActionRow):
                 move.set_label("NY")
                 move.add_css_class("new")
                 move.set_tooltip_text("Ny på listan")
+            elif was == "back":
+                move.set_label("ÅTER")
+                move.add_css_class("back")
+                move.set_tooltip_text("Tillbaka på listan efter att ha varit borta")
             elif was > pos:
                 move.set_label(f"↑{was - pos}")
                 move.add_css_class("up")
@@ -1548,8 +1553,10 @@ class Window(Adw.ApplicationWindow):
 
     @staticmethod
     def history_signature(history):
-        """Det i de sparade listorna som syns i flikarna: vecka och låtar."""
-        return {name: (entry.get("date"), entry.get("tracks"), entry.get("limit"))
+        """Det i de sparade listorna som syns i flikarna: vecka, låtar och
+        vilka som kommer tillbaka."""
+        return {name: (entry.get("date"), entry.get("tracks"), entry.get("limit"),
+                       entry.get("returning"))
                 for name, entry in history.items() if isinstance(entry, dict)}
 
     def watch_history(self):
@@ -1592,7 +1599,8 @@ class Window(Adw.ApplicationWindow):
                 tracks, previous = dl.visible_part(
                     [tuple(t) for t in saved["tracks"]], saved.get("previous"),
                     saved.get("limit"), choices, blocked)
-                page.show_chart(saved["date"], tracks, dl.compute_changes(previous, tracks),
+                page.show_chart(saved["date"], tracks,
+                                dl.compute_changes(previous, tracks, saved.get("returning")),
                                 note="Senast synkade lista. Tryck på Synka för att "
                                      "hämta veckans.", keep=keep)
                 videos, stats = saved.get("videos") or {}, saved.get("stats") or {}

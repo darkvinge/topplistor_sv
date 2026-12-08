@@ -147,11 +147,16 @@ SR_TOPLIST_URL = "https://www.sverigesradio.se/topplista.aspx"
 TOPLIST_WAIT = timedelta(days=2)
 # Veckor på listan enligt topplistan: {datum: {låt: veckor}}, se chart_stats.
 _sr_weeks = {}
+# Låtar som kommer tillbaka till listan enligt topplistan, märkta "(Åt)":
+# {datum: {låt, ...}}. Saknas datumet är det okänt, se returning_keys.
+_sr_returning = {}
 
 
 def sr_toplist(program_id, day):
     """Topplistan för sändningen day från sverigesradio.se: {"date",
-    "list": [("artist - titel", veckor), ...] med ettan först, "bubblers":
+    "list": [("artist - titel", veckor, förra), ...] med ettan först, där
+    förra är förra veckans placering, "new", "back" (återkomst) eller None
+    om den inte gick att läsa, "bubblers":
     ["artist - titel", ...]}. None om sidan inte gick att läsa, t.ex. för att
     den har gjorts om. Kastar NetworkError om den inte gick att hämta."""
     try:
@@ -173,19 +178,40 @@ def sr_toplist(program_id, day):
         pos = re.search(r'track__ranking-current">(.*?)</div>', item, re.S)
         name = re.search(r'track__title">(.*?)</span>', item, re.S)
         weeks = re.search(r'track__time-on-list">\s*(\d+)\s*v', item)
+        was = re.search(r'track__ranking-previous">(.*?)</div>', item, re.S)
         if pos and name:
             entries.append((text(pos.group(1)), text(name.group(1)),
-                            int(weeks.group(1)) if weeks else None))
+                            int(weeks.group(1)) if weeks else None,
+                            toplist_was(text(was.group(1))) if was else None))
     if (not shown or not entries
-            or [pos for pos, _, _ in entries] != [str(n) for n in range(1, len(entries) + 1)]
-            or any(" - " not in name for _, name, _ in entries)):
+            or [e[0] for e in entries] != [str(n) for n in range(1, len(entries) + 1)]
+            or any(" - " not in e[1] for e in entries)):
         return None
     try:
         date = Date.fromisoformat(shown.group(1))
     except ValueError:
         return None
-    return {"date": date, "list": [(name, weeks) for _, name, weeks in entries],
+    return {"date": date, "list": [entry[1:] for entry in entries],
             "bubblers": [text(m) for m in re.findall(r'track-title">(.*?)</span>', rest, re.S)]}
+
+
+def toplist_was(text):
+    """Förra placeringen på topplistan, t.ex. "(3)", "(Ny)" eller "(Åt)"."""
+    text = text.strip("() ").casefold()
+    if text.isdigit():
+        return int(text)
+    return {"ny": "new", "åt": "back"}.get(text)
+
+
+def remember_toplist(date, listed, page):
+    """Sparar veckor på listan och återkomster från topplistan för date.
+    Återkomsterna räknas som kända bara om förra placeringen gick att läsa
+    för varje låt, annars blir de nya."""
+    _sr_weeks[date] = {choice_key(a, t): weeks
+                       for (a, t), (_, weeks, _) in zip(listed, page["list"]) if weeks}
+    if all(was is not None for _, _, was in page["list"]):
+        _sr_returning[date] = {choice_key(a, t) for (a, t), (_, _, was)
+                               in zip(listed, page["list"]) if was == "back"}
 
 
 def toplist_tracks(entries, tracks):
@@ -195,7 +221,7 @@ def toplist_tracks(entries, tracks):
     går att para ihop får topplistans namn. None om för få gick att para ihop,
     för då har sidan troligen lästs fel."""
     free, result, paired = list(tracks), [], 0
-    for name, _ in entries:
+    for name, *_ in entries:
         artist, title = (part.strip() for part in name.split(" - ", 1))
         mine = {normalize(a) for a in split_artists(artist)}
 
@@ -230,8 +256,7 @@ def use_toplist(chart, date, tracks, ui, wait):
         page, fetched = None, False
     listed = toplist_tracks(page["list"], tracks) if page else None
     if listed is not None and page["date"] == day:
-        _sr_weeks[date] = {choice_key(a, t): weeks
-                           for (a, t), (_, weeks) in zip(listed, page["list"]) if weeks}
+        remember_toplist(date, listed, page)
         skipped = [t for t in tracks if t not in listed]
         if ui and skipped:
             ui.message("Hoppar över låtar som inte är med på listan, som veckans bubblare: "
@@ -315,6 +340,41 @@ def fetch_previous(chart, date):
             **({"toplist": True} if chart.get("toplist") else {})}
 
 
+def returning_keys(chart, date, tracks, previous):
+    """Låtarna på listan som kommer tillbaka efter att ha varit borta, enligt
+    källan: en sorterad lista med låtarnas nycklar. None om det inte går att
+    veta, och då räknas de som nya. Svensktoppens topplista märker dem
+    "(Åt)". Sverigetopplistan märker i stället de nya, så där kommer en låt
+    tillbaka om den varken är märkt som ny eller låg på förra veckans lista.
+    Hämtar sidan om den inte redan är hämtad, t.ex. för en sparad lista."""
+    if not previous:
+        return None
+    if chart["source"] == "sr":
+        if not chart.get("toplist"):
+            return None
+        if date not in _sr_returning:
+            try:
+                page = sr_toplist(chart["program_id"], parse_date(date))
+            except NetworkError:
+                page = None
+            listed = toplist_tracks(page["list"], tracks) if page else None
+            if listed and page["date"] == parse_date(date):
+                remember_toplist(date, listed, page)
+        found = _sr_returning.get(date)
+        return None if found is None else sorted(found)
+    _, week, year = date.split()
+    week_key = (chart["chart_id"], int(year), int(week))
+    if week_key not in _stl_new:
+        with suppress(NetworkError):
+            stl_tracks(*week_key)
+    new = _stl_new.get(week_key)
+    if new is None:
+        return None
+    before = {choice_key(a, t) for a, t in previous["tracks"]}
+    return sorted(key for key in (choice_key(a, t) for a, t in tracks)
+                  if key not in new and key not in before)
+
+
 def fetch_stl_chart(chart, ui):
     """En lista från sverigetopplistan.se. Den har inget API, så vi läser
     webbsidan. Veckans lista kommer på fredagen, så finns den inte än tar vi
@@ -334,6 +394,10 @@ def fetch_stl_chart(chart, ui):
 # Sverigetopplistans id för låtarna, (lista, år, vecka) -> {låt: id}, för
 # statistiken. Sparas bara för listor som fanns.
 _stl_ids = {}
+# Låtarna som Sverigetopplistan märker som nya, (lista, år, vecka) -> {låt}.
+# En låt som inte är märkt och inte låg på förra veckans lista kommer
+# tillbaka. Saknas veckan gick märkningen inte att läsa, se returning_keys.
+_stl_new = {}
 
 
 def stl_tracks(chart_id, year, week):
@@ -356,7 +420,7 @@ def stl_tracks(chart_id, year, week):
     def text(fragment):
         return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
 
-    tracks, ids = [], {}
+    tracks, ids, new = [], {}, set()
     for item in page.split('<li class="charts-list__item')[1:]:
         title = re.search(r'<h2 class="title"[^>]*>(.*?)</h2>', item, re.S)
         artist = re.search(r'<p class="artist[^"]*">(.*?)</p>', item, re.S)
@@ -366,8 +430,14 @@ def stl_tracks(chart_id, year, week):
             sart = re.search(r'data-sart="(\d+)"', item)
             if sart:
                 ids[choice_key(*track)] = sart.group(1)
+            if re.search(r'class="badge badge-new"', item):
+                new.add(choice_key(*track))
     if tracks:
         _stl_ids[(chart_id, year, week)] = ids
+        # Utan märken alls (t.ex. certifieringar) har sidan troligen gjorts
+        # om, och då går det inte att säga vilka låtar som är nya.
+        if 'class="badge' in page:
+            _stl_new[(chart_id, year, week)] = new
     return tracks
 
 
@@ -1071,15 +1141,21 @@ def previous_chart(history, name, date):
     return saved
 
 
-def remember_chart(history, name, date, tracks, previous, limit=None):
-    """Sparar veckans lista och listan den jämförs med."""
+def remember_chart(history, name, date, tracks, previous, limit=None, returning=None):
+    """Sparar veckans lista, listan den jämförs med och låtarna som kommer
+    tillbaka. Är de okända (None) saknas "returning", så att de hämtas igen
+    senare, se refresh_returning."""
     saved = history.get(name)
     entry = {"date": date, "tracks": tracks}
     if limit:
         entry["limit"] = limit
+    if returning is not None:
+        entry["returning"] = returning
     if saved and saved["date"] == date:
         for key in ("synced", "fingerprint", "blocked", "videos", "reverse", "playlist_id",
-                    "matches", "stats", "stats_date", "stats_toplist"):
+                    "matches", "stats", "stats_date", "stats_toplist", "returning"):
+            if key == "returning" and returning is not None:
+                continue
             if key in saved:
                 entry[key] = saved[key]
     if previous:
@@ -1089,6 +1165,9 @@ def remember_chart(history, name, date, tracks, previous, limit=None):
 
 
 STATS_WEEKS_BACK = 52  # så långt bakåt Svensktoppens statistik räknas första gången
+# Svensktoppens statistik räknas om när den sparades av en äldre version:
+# 1 räknade inte veckorna före ett uppehåll för låtar som kommer tillbaka.
+STATS_TOPLIST = 2
 
 
 class _Quiet:
@@ -1106,8 +1185,8 @@ def chart_stats(chart, date, tracks, previous, old_entry):
     varje låt. Sveriges Radio har den inte, så för Svensktoppen räknas den
     fram ur tidigare veckors listor, som veckor i rad på listan."""
     keys = [choice_key(a, t) for a, t in tracks]
-    if chart.get("toplist") and not old_entry.get("stats_toplist"):
-        old_entry = {}  # räknad med bubblarna, innan topplistan användes
+    if chart.get("toplist") and old_entry.get("stats_toplist") != STATS_TOPLIST:
+        old_entry = {}  # räknad med bubblarna, eller utan återkomsterna
     old = old_entry.get("stats") or {}
     same_week = old_entry.get("stats_date") == date
     on_previous = {choice_key(a, t) for a, t in (previous or {}).get("tracks", [])}
@@ -1120,7 +1199,9 @@ def chart_stats(chart, date, tracks, previous, old_entry):
         elif counted and key in old and key in on_previous:
             was = old[key]
             stats[key] = {**was, "weeks": was["weeks"] + 1, "peak": min(was["peak"], pos)}
-        elif counted and key not in on_previous and chart["source"] == "sr":
+        elif counted and key not in on_previous and chart["source"] == "sr" \
+                and _sr_weeks.get(date, {}).get(key, 1) == 1:
+            # Ny på listan. En låt som kommer tillbaka räknas fram nedan.
             stats[key] = {"weeks": 1, "peak": pos, "first": date}
         else:
             missing.append((pos, key))
@@ -1147,18 +1228,24 @@ def chart_stats(chart, date, tracks, previous, old_entry):
 
 def sr_page_weeks(date, stats):
     """Topplistan på sverigesradio.se har antalet veckor på listan, även för
-    en låt som kommer tillbaka. Det används när det finns."""
+    en låt som kommer tillbaka. Det används när det finns. Stämmer det inte
+    med veckorna som räknades fram är första veckan okänd, eftersom låten
+    låg på listan längre tillbaka än så."""
     for key, weeks in _sr_weeks.get(date, {}).items():
         if key in stats:
-            stats[key] = {**stats[key], "weeks": weeks}
+            first = stats[key]["first"] if stats[key]["weeks"] == weeks else None
+            stats[key] = {**stats[key], "weeks": weeks, "first": first}
     return stats
 
 
 def sr_backfill(chart, date, tracks, missing):
-    """Räknar fram veckor i rad på Svensktoppen för låtarna i missing,
+    """Räknar fram veckor på Svensktoppen för låtarna i missing,
     [(placering, låt), ...], genom att gå bakåt bland tidigare veckors listor
-    tills ingen av dem finns kvar."""
+    tills ingen av dem finns kvar. Veckor i rad, utom när topplistan säger
+    att låten har legat fler veckor: då hoppar den över veckorna då låten var
+    borta, tills alla veckor är hittade."""
     stats = {key: {"weeks": 1, "peak": pos, "first": date} for pos, key in missing}
+    target = _sr_weeks.get(date, {})
     still = set(stats)
     episodes = sr_get("episodes/index", programid=chart["program_id"],
                       size=STATS_WEEKS_BACK * 2).get("episodes", [])
@@ -1176,7 +1263,9 @@ def sr_backfill(chart, date, tracks, missing):
                 stats[key]["weeks"] += 1
                 stats[key]["peak"] = min(stats[key]["peak"], positions[key])
                 stats[key]["first"] = before
-            else:
+                if stats[key]["weeks"] >= target.get(key, 0) > 1:
+                    still.discard(key)
+            elif stats[key]["weeks"] >= target.get(key, 0):
                 still.discard(key)
     return stats
 
@@ -1195,7 +1284,7 @@ def update_stats(chart, date, tracks, previous, old_entry, ui):
         entry["stats"] = stats
         entry["stats_date"] = date
         if chart.get("toplist"):
-            entry["stats_toplist"] = True
+            entry["stats_toplist"] = STATS_TOPLIST
         save_history(history)
     ui.chart_stats(chart["name"], stats)
 
@@ -1206,13 +1295,59 @@ def needs_stats(entry, chart):
     sverigesradio.se användes."""
     stats = entry.get("stats") or {}
     return (entry.get("stats_date") != entry.get("date") or len(stats) < len(entry["tracks"])
-            or bool(chart.get("toplist") and not entry.get("stats_toplist")))
+            or bool(chart.get("toplist") and entry.get("stats_toplist") != STATS_TOPLIST))
+
+
+def refresh_returning():
+    """Hämtar låtarna som kommer tillbaka för de sparade listorna där det var
+    okänt vid synken, t.ex. för att sidan inte gick att nå. Hittas de märks
+    listan med "collections_stale", så att nästa schemalagda synk tar bort
+    dem ur veckans nya. Returnerar namnen på listorna som fick dem."""
+    found = []
+    for chart in CHARTS.values():
+        entry = load_history().get(chart["name"])
+        if not entry or not entry.get("tracks") or not entry.get("previous") \
+                or "returning" in entry:
+            continue
+        try:
+            returning = returning_keys(chart, entry["date"],
+                                       [tuple(t) for t in entry["tracks"]], entry["previous"])
+        except (requests.RequestException, ValueError, KeyError):
+            continue
+        if returning is None:
+            continue
+        history = load_history()
+        saved = history.get(chart["name"])
+        if saved and saved.get("date") == entry["date"]:
+            saved["returning"] = returning
+            if returning and saved.get("synced"):
+                saved["collections_stale"] = True
+            save_history(history)
+            found.append(chart["name"])
+    return found
+
+
+def collections_stale():
+    """Har någon lista fått veta om återkomster efter att den synkades?"""
+    return any(isinstance(entry, dict) and entry.get("collections_stale")
+               for entry in load_history().values())
+
+
+def collections_updated():
+    history = load_history()
+    stale = [entry for entry in history.values()
+             if isinstance(entry, dict) and entry.pop("collections_stale", None)]
+    if stale:
+        save_history(history)
 
 
 def refresh_stats(ui):
     """Hämtar statistiken som saknas för de sparade listorna, utan att synka.
     Statistiken kommer från Sverigetopplistan och Sveriges Radio, inte från
-    YouTube Music, så det behövs ingen inloggning."""
+    YouTube Music, så det behövs ingen inloggning. Hämtar först låtarna som
+    kommer tillbaka, om de var okända."""
+    with suppress(Exception):
+        refresh_returning()
     for chart in CHARTS.values():
         entry = load_history().get(chart["name"])
         if entry and entry.get("tracks") and needs_stats(entry, chart):
@@ -1291,10 +1426,12 @@ def is_due(chart, history, now=None):
         return True
 
 
-def compute_changes(previous, tracks):
+def compute_changes(previous, tracks, returning=None):
     """Jämför med förra veckans lista. Returnerar None om ingen finns, annars
-    {"date", "was": [förra placeringen eller None för nya, per låt],
-    "out": [(artist, titel, förra placeringen), ...]}."""
+    {"date", "was": [förra placeringen, "back" för en låt som kommer
+    tillbaka eller None för nya, per låt], "out": [(artist, titel, förra
+    placeringen), ...]}. returning är nycklarna för låtarna som kommer
+    tillbaka, se returning_keys."""
     if previous is None:
         return None
 
@@ -1303,9 +1440,11 @@ def compute_changes(previous, tracks):
 
     was = {key(t): pos for pos, t in enumerate(previous["tracks"], 1)}
     now = {key(t) for t in tracks}
+    back = set(returning or ())
     return {
         "date": previous["date"],
-        "was": [was.get(key(t)) for t in tracks],
+        "was": [was.get(key(t), "back" if choice_key(*t) in back else None)
+                for t in tracks],
         "out": [(a, t, was[key((a, t))]) for a, t in previous["tracks"]
                 if key((a, t)) not in now],
     }
@@ -1321,6 +1460,8 @@ def print_changes(changes, tracks):
     for pos, ((artist, title), old) in enumerate(zip(tracks, changes["was"]), 1):
         if old is None:
             lines.append(f"    ny {pos:3}. {artist} - {title}")
+        elif old == "back":
+            lines.append(f"  åter {pos:3}. {artist} - {title}")
         elif old != pos:
             move = f"↑{old - pos}" if old > pos else f"↓{pos - old}"
             lines.append(f"  {move:>4} {pos:3}. {artist} - {title}  (var {old})")
@@ -1449,10 +1590,11 @@ def sync_chart(get_yt, chart, args, choices, ui):
                    "vid nästa körning.")
         return
     previous = previous_for(chart, history, date)
+    returning = returning_keys(chart, date, full, previous)
     tracks, shown_previous = visible_part(full, previous, limit, choices, blocked)
-    ui.chart_fetched(name, date, tracks, compute_changes(shown_previous, tracks))
+    ui.chart_fetched(name, date, tracks, compute_changes(shown_previous, tracks, returning))
     if not args.dry_run:
-        remember_chart(history, name, date, full, previous, limit)
+        remember_chart(history, name, date, full, previous, limit, returning)
     # Statistiken hämtas även vid en provkörning, eftersom den inte rör YouTube Music.
     if saved_entry.get("date") != date or needs_stats(saved_entry, chart):
         update_stats(chart, date, full, previous, saved_entry, ui)
@@ -1904,10 +2046,11 @@ def chart_songs(entry, choices, blocked):
 
 def new_keys(entry, choices, blocked):
     """Låtarna som är nya på listan sedan förra veckan, räknat på de
-    placeringar som visas (med topp N). Tom om förra veckan inte är känd."""
+    placeringar som visas (med topp N). Tom om förra veckan inte är känd.
+    Låtar som kommer tillbaka efter att ha varit borta är inte nya."""
     tracks, previous = visible_part([tuple(t) for t in entry.get("tracks", [])],
                                     entry.get("previous"), entry.get("limit"), choices, blocked)
-    changes = compute_changes(previous, tracks)
+    changes = compute_changes(previous, tracks, entry.get("returning"))
     if not changes:
         return set()
     return {choice_key(a, t) for (a, t), was in zip(tracks, changes["was"]) if was is None}
@@ -2167,13 +2310,22 @@ def run(args, ui):
         ui.message("Sparade val är borttagna.")
 
     charts = charts_for(args.listor)
+    collect = (getattr(args, "samlad", False) or getattr(args, "nya", False)) \
+        and not args.dry_run
     if args.schemalagd:
+        # Låtar som kommer tillbaka och var okända vid synken, se refresh_returning.
+        with suppress(Exception):
+            refresh_returning()
         # Hämta inget förrän en ny lista väntas.
         history = load_history()
         charts = [c for c in charts if is_due(c, history)]
-        if not charts:
+        stale = collect and collections_stale()
+        if not charts and not stale:
             ui.message("Ingen ny lista väntas än, inget att göra.")
             return
+        if not charts:
+            ui.message("Fick veta vilka låtar som kommer tillbaka till listorna, "
+                       "uppdaterar de samlade spellistorna.")
         if not wait_for_network(ui):
             ui.message("Inget nätverk, försöker igen vid nästa körning.")
             return
@@ -2193,13 +2345,13 @@ def run(args, ui):
                 sync_chart(get_yt, chart, args, choices, ui)
             except NetworkError as e:
                 ui.message(f"{e} Försök igen senare.")
-        if (getattr(args, "samlad", False) or getattr(args, "nya", False)) \
-                and not args.dry_run:
+        if collect:
             # De samlade spellistorna gäller alla listor du synkar, även när bara
             # en av dem synkas nu (samlad_listor sätts av appens "Synka listan").
             for message in update_collections(
                     get_yt(), args, getattr(args, "samlad_listor", None) or args.listor):
                 ui.message(f"Uppdaterade {message}.")
+            collections_updated()
     except (NetworkError, requests.RequestException, YTMusicServerError) as e:
         raise SyncError("Kunde inte nå YouTube Music. Försök igen senare.") from e
 

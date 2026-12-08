@@ -41,7 +41,7 @@ Utan flaggor synkas alla listor. Välj listor så här, och kombinera flera om d
 
 Vill du ha allt i en enda spellista slår du på **Samlat** i appen, eller kör med `--samlad`. Då skapas även spellistan **Topplistor (samlad)** med alla låtar från listorna du synkar, utan dubbletter. Listornas ettor kommer först, sedan tvåorna och så vidare, så att varje listas topp kommer tidigt. Den byggs av det listorna redan har hittat, utan egna sökningar, och följer dina blockeringar, val och Singlars topp N. I appen får den samlade listan en egen flik, **Samlat**, där du ser låtarna i spellistans ordning och vilka listor varje låt finns på, till exempel *Singlar 1 · Svenskt Topp-20 1*. Där kan du spela låtar och hela spellistan, söka, blockera och välja om, precis som i de andra flikarna. Fliken räknas fram utan anrop, så den visar direkt vad en blockering gör. Spellistan skapas direkt när du slår på den, eller när du trycker på *Spela spellistan*, utan att du behöver synka, eftersom den byggs av det listorna redan har hittat.
 
-Med **Nya** i appen, eller `--nya`, skapas dessutom spellistan **Topplistor (veckans nya)**. Den innehåller bara låtarna som är nya sedan förra veckan på listorna du synkar, utan dubbletter och utan egna sökningar. I appen har den en egen flik, **Nya**, som fungerar som Samlat, och spellistan skapas direkt när du slår på den eller spelar den. Notisen efter en automatisk synk talar också om hur många nya låtar det blev.
+Med **Nya** i appen, eller `--nya`, skapas dessutom spellistan **Topplistor (veckans nya)**. Den innehåller bara låtarna som är nya sedan förra veckan på listorna du synkar, inte låtar som kommer tillbaka till en lista, och den har inga dubbletter. Den byggs utan egna sökningar. I appen har den en egen flik, **Nya**, som fungerar som Samlat, och spellistan skapas direkt när du slår på den eller spelar den. Notisen efter en automatisk synk talar också om hur många nya låtar det blev.
 
 Vill du lyssna i samma ordning som när listan räknas ner i radio, med sista placeringen först och ettan sist, kör du med `-r` (`--radioordning`):
 
@@ -198,12 +198,16 @@ Förändringar sedan 4 oktober 2026:
     ↑5   2. Lars Winnerbäck - Hälsningar  (var 7)
     ↓2   4. Benjamin Ingrosso - Waste My Time  (var 2)
     ny   9. Molly Hammar - Ängel
+  åter  10. Sanna Nielsen - What Love Is
     ut      Laleh - Potatislåten  (var 3)
 ```
 
 - **↑ och ↓** visar hur många placeringar en låt har klättrat eller fallit.
 - **ny** betyder att låten är ny på listan.
+- **åter** betyder att låten har varit på listan förut och kommer tillbaka efter att ha varit borta. I appen står det **ÅTER**.
 - **ut** betyder att låten har lämnat listan.
+
+Återkomsterna kommer från källan. Svensktoppens topplista på sverigesradio.se märker dem *(Åt)*. Sverigetopplistan märker i stället de nya låtarna *NY*, så en låt som saknades förra veckan och inte är märkt ny kommer tillbaka, till exempel jullåtarna varje december. Går märkningen inte att hämta eller läsa räknas låtarna som nya, och synken försöker hämta den igen vid nästa körning och när appen startar. Låtar som kommer tillbaka räknas inte som nya i notisen eller i **Topplistor (veckans nya)**. Får synken veta om återkomsterna i efterhand uppdateras veckans nya vid nästa automatiska synk.
 
 Låtar som ligger kvar på samma placering visas inte. Jämförelsen gäller placeringarna på listan, så den påverkas inte av `-r` eller av låtar du har hoppat över med `-i`.
 
@@ -211,7 +215,7 @@ Förra veckans lista hämtas från källan, alltså Sveriges Radios föregående
 
 #### Veckor på listan och högsta placering
 
-I appen visas efter artisten hur länge låten har legat på listan och dess högsta placering, till exempel *Sia · 38 veckor · som bäst 5*. Håll muspekaren över låten för att se när den kom in på listan. Sverigetopplistan har statistiken för varje låt, och den hämtas därifrån. Sveriges Radio har ingen sådan statistik, så för Svensktoppen räknas den fram ur tidigare veckors listor, upp till ett år bakåt. Där är det veckor i rad på listan.
+I appen visas efter artisten hur länge låten har legat på listan och dess högsta placering, till exempel *Sia · 38 veckor · som bäst 5*. Håll muspekaren över låten för att se när den kom in på listan. Sverigetopplistan har statistiken för varje låt, och den hämtas därifrån. Sveriges Radio har ingen sådan statistik, så för Svensktoppen räknas den fram ur tidigare veckors listor, upp till ett år bakåt. Antalet veckor tas från topplistan på sverigesradio.se. För en låt som kommer tillbaka letar synken bakåt förbi veckorna då den var borta, så att högsta placeringen och veckan då den kom in blir rätt. Hittas inte alla veckor visas inte när den kom in.
 
 Första synken hämtar statistiken för alla låtar. Den tar några sekunder för Sverigetopplistan och lite längre för Svensktoppen. Sedan räknas den upp vecka för vecka, så bara nya låtar behöver hämtas. Statistiken sparas i `tidigare-listor.json`.
 
