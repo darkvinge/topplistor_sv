@@ -61,6 +61,8 @@ def in_season(collection):
     return not collection.get("christmas") or dl.christmas_season()
 
 
+# Fliken med låtarna att granska från alla listor, se show_review.
+REVIEW = "Att granska"
 # Listorna efter namn, som flikarna heter.
 CHARTS_BY_NAME = {chart["name"]: chart for chart in dl.CHARTS.values()}
 
@@ -651,7 +653,6 @@ class ChartPage(Gtk.Stack):
         self.content.append(self.notes)
 
         self.query = ""
-        self.review = False     # visa bara låtar att granska
         self.on_review_count = None
         self.expanded = set()   # placeringar vars dolda låtar visas
         self.gaps = []
@@ -675,13 +676,8 @@ class ChartPage(Gtk.Stack):
 
     def matches(self, row):
         if isinstance(row, GapRow):
-            # vid sökning och granskning visas träffarna, även blockerade
-            return not self.query and not self.review
-        if self.review:
-            # Bara låtrader kan behöva granskas; t.ex. "Lämnade listan" döljs.
-            needs_review = getattr(row, "needs_review", None)
-            if not (needs_review and needs_review()):
-                return False
+            # vid sökning visas träffarna, även blockerade
+            return not self.query
         if self.query:
             text = f"{row.get_title()} {row.get_subtitle()}"
             return self.query in text.casefold()
@@ -711,16 +707,6 @@ class ChartPage(Gtk.Stack):
                  f"{hidden} dolda" if hidden else None,
                  f"{review} att granska" if review else None, self.subtitle_changes]
         self.subtitle.set_label(" · ".join(p for p in parts if p))
-
-    def set_review(self, review):
-        """Visar bara låtar som saknas eller matchar osäkert."""
-        self.review = review
-        self.tracks.set_placeholder(Gtk.Label(
-            label="Inget att granska i den här listan" if review
-            else "Inga låtar matchar sökningen",
-            margin_top=18, margin_bottom=18, css_classes=["dim-label"]))
-        # Samma filter som sökningen, så att även "Lämnade listan" döljs.
-        self.set_filter(self.query)
 
     def keep_scroll(self):
         """Behåller rullningen när listan ändras under dig, t.ex. när du
@@ -1369,7 +1355,8 @@ class Window(Adw.ApplicationWindow):
         header.pack_start(search_button)
         self.review_button = Gtk.ToggleButton(
             icon_name="dialog-warning-symbolic",
-            tooltip_text="Visa bara låtar som saknas eller matchar osäkert (Ctrl+U)")
+            tooltip_text="Granska låtar som saknas eller matchar osäkert på alla listor "
+                         "(Ctrl+U)")
         self.review_button.connect("toggled", self.on_review)
         header.pack_start(self.review_button)
         self.search_entry = Gtk.SearchEntry(placeholder_text="Sök artist eller låt",
@@ -1417,6 +1404,7 @@ class Window(Adw.ApplicationWindow):
         view.set_content(overlay)
         self.switcher_bar = Adw.ViewSwitcherBar(stack=self.stack)
         self.build_collection_pages()
+        self.build_review_page()
         view.add_bottom_bar(self.switcher_bar)
 
         for name, func in (("choices", self.on_show_choices), ("blocked", self.on_show_blocked),
@@ -1473,6 +1461,59 @@ class Window(Adw.ApplicationWindow):
             self.wire_page(page)
             self.collection_pages[collection["key"]] = page
 
+    def build_review_page(self):
+        """Fliken Att granska, som bara syns när ⚠ är intryckt."""
+        page = ChartPage(REVIEW)
+        for button in (page.sync_list, page.play_playlist, page.empty_sync):
+            button.set_visible(False)
+        self.stack.add_titled_with_icon(page, REVIEW, REVIEW, "dialog-warning-symbolic")
+        self.stack.get_page(page).set_visible(False)
+        self.pages[REVIEW] = page
+        self.wire_page(page)
+        self.review_page = page
+        self.review_return = None
+        self.stack.connect("notify::visible-child-name", self.on_tab_changed)
+
+    def on_tab_changed(self, *_):
+        # Går du till en annan flik stängs granskningen, och fliken döljs.
+        if self.stack.get_visible_child_name() != REVIEW and self.review_button.get_active():
+            self.review_return = None
+            self.review_button.set_active(False)
+
+    def show_review(self, keep=False):
+        """Låtarna som saknas eller matchar osäkert på alla listor som visas,
+        och jullåtarna, utan dubbletter. Byggs av raderna i flikarna, så den
+        visar samma sak som de. En låt du har rättat försvinner härifrån."""
+        found = {}
+        for name, page in self.pages.items():
+            stack_page = self.stack.get_page(page)
+            christmas = page is self.collection_pages["jul"]
+            if not stack_page.get_visible() or (name not in CHARTS_BY_NAME and not christmas):
+                continue  # Samlat och Nya har samma rader som listorna
+            label = "Jul" if christmas else name
+            for row in page.rows.values():
+                if row.needs_review():
+                    key = dl.choice_key(row.artist, row.song_title)
+                    found.setdefault(key, {"row": row, "sources": []})["sources"].append(
+                        (label, row.position))
+        page = self.review_page
+        if not found:
+            page.rows = {}
+            page.empty.set_title("Inget att granska")
+            page.empty.set_description("Alla låtar på listorna har säkra träffar.")
+            page.set_visible_child_name("empty")
+            self.on_review_count(page, 0)
+            return
+        songs = list(found.values())
+        page.show_chart(None, [(s["row"].artist, s["row"].song_title) for s in songs], None,
+                        keep=keep, subtitle=f"{len(songs)} låtar som saknas eller matchar "
+                                            "osäkert, från alla listor")
+        for position, song in enumerate(songs, 1):
+            row, source = page.rows[position], song["row"]
+            row.info = " · ".join(f"{name} {pos}" for name, pos in song["sources"])
+            row.set_state(source.state, getattr(source, "match", None), score=source.score)
+            row.set_video(source.video)
+
     def show_collections(self, keep=False):
         """Visar Samlat och Nya. Räknas fram lokalt, utan anrop, så de visar
         direkt vad en blockering eller ett nytt val gör."""
@@ -1511,6 +1552,8 @@ class Window(Adw.ApplicationWindow):
                 if row.state is None:
                     row.set_match(None)  # visar källraden även utan sparad matchning
                 row.set_video(song["video"])
+        if self.review_button.get_active():
+            self.show_review(keep=True)
         return GLib.SOURCE_REMOVE
 
     def refresh_collections(self):
@@ -1742,8 +1785,22 @@ class Window(Adw.ApplicationWindow):
         stack_page.set_title(f"{base} ({count})" if count else base)
 
     def on_review(self, button):
-        for page in self.pages.values():
-            page.set_review(button.get_active())
+        """⚠ visar fliken Att granska, med låtarna från alla listor."""
+        stack_page = self.stack.get_page(self.review_page)
+        if button.get_active():
+            current = self.stack.get_visible_child_name()
+            if current != REVIEW:
+                self.review_return = current
+            self.show_review()
+            stack_page.set_visible(True)
+            self.stack.set_visible_child_name(REVIEW)
+        else:
+            back = self.review_return
+            self.review_return = None
+            stack_page.set_visible(False)
+            if back and self.stack.get_child_by_name(back) and \
+                    self.stack.get_page(self.stack.get_child_by_name(back)).get_visible():
+                self.stack.set_visible_child_name(back)
 
     def show_report(self, done):
         """En kort sammanfattning efter synken, med en knapp till det som
@@ -1755,13 +1812,15 @@ class Window(Adw.ApplicationWindow):
             if bits:
                 parts.append(f"{name} {' · '.join(bits)}")
         text = f"{done} {'; '.join(parts)}." if parts else done
-        review = next((name for name, r in self.report.items() if r["review"]), None)
+        review = any(r["review"] for r in self.report.values())
         toast = Adw.Toast(title=GLib.markup_escape_text(text), timeout=8,
                           button_label="Granska" if review else None)
         if review:
             def go(*_):
-                self.stack.set_visible_child_name(review)
-                self.review_button.set_active(True)
+                if self.review_button.get_active():
+                    self.show_review()
+                else:
+                    self.review_button.set_active(True)
             toast.connect("button-clicked", go)
         self.toast_overlay().add_toast(toast)
 
@@ -1778,7 +1837,7 @@ class Window(Adw.ApplicationWindow):
                                   ("Spela låten du står på", "<Control>p")]),
             ("Listor", [("Byt flik", "<Control>1...<Control>9"),
                         ("Sök i listan", "<Control>f"),
-                        ("Visa bara låtar att granska", "<Control>u"),
+                        ("Granska låtar från alla listor", "<Control>u"),
                         ("Blockera låten du står på", "Delete")]),
             ("Programmet", [("Kortkommandon", "<Control>question"),
                             ("Stäng fönstret", "<Control>w"),
@@ -2072,7 +2131,8 @@ class Window(Adw.ApplicationWindow):
             for page in self.pages.values():
                 for row in page.rows.values():
                     if dl.choice_key(row.artist, row.song_title) == key:
-                        if saved.get("skip") and chosen and page is not christmas:
+                        if saved.get("skip") and chosen and page is not christmas \
+                                and page is not self.review_page:
                             row.set_state("skipped", saved.get("until"))
                             continue
                         row.set_state("chosen" if chosen else "skipped", match)

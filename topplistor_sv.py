@@ -89,7 +89,7 @@ LOGIN_COOKIE = "__Secure-3PAPISID"
 LOGIN_TIMEOUT = 300  # sekunder
 EPISODES_TO_TRY = 8  # hur många avsnitt bakåt vi letar efter en låtlista
 SEARCH_RESULTS = 20  # sökträffar per sökning, och högst så många att välja bland
-WARN_BELOW = 80  # procent; träffar under detta markeras med !
+WARN_BELOW = 90  # procent; träffar under detta markeras med !
 VERSION_PENALTY = 0.95  # titeln stämmer bara om man bortser från (Radio Edit) o.d.
 MONTHS = ["januari", "februari", "mars", "april", "maj", "juni", "juli",
           "augusti", "september", "oktober", "november", "december"]
@@ -108,6 +108,30 @@ class SyncError(Exception):
     """Synken kan inte fortsätta. Meddelandet visas för användaren."""
 
 
+def failure_reason(error):
+    """Varför ett anrop misslyckades, kort och i ord, för loggen."""
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        response = error.response
+        return f"HTTP {response.status_code} {response.reason or ''}".strip()
+    if isinstance(error, requests.Timeout):
+        return "svarade inte inom 30 sekunder"
+    if isinstance(error, requests.ConnectionError):
+        # Den innersta orsaken, t.ex. "Name or service not known".
+        cause = error
+        while cause.__cause__ or cause.__context__:
+            cause = cause.__cause__ or cause.__context__
+        detail = str(cause).rsplit(": ", 1)[-1].strip(" ')\"") if cause is not error else ""
+        return f"kunde inte ansluta{': ' + detail if detail else ''}"
+    if isinstance(error, ValueError):
+        return "svaret gick inte att läsa"
+    return type(error).__name__
+
+
+def network_error(text, error):
+    """NetworkError med orsaken, t.ex. "Kunde inte hämta listan (HTTP 503)."."""
+    return NetworkError(f"{text} ({failure_reason(error)}).")
+
+
 def sr_get(path, **params):
     try:
         response = requests.get(f"{SR_API}/{path}", params={**params, "format": "json"},
@@ -115,7 +139,7 @@ def sr_get(path, **params):
         response.raise_for_status()
         return response.json()
     except (requests.RequestException, ValueError) as e:
-        raise NetworkError("Kunde inte hämta listan från Sveriges Radio.") from e
+        raise network_error("Kunde inte hämta listan från Sveriges Radio", e) from e
 
 
 def fetch_chart(chart, ui, wait=False):
@@ -167,7 +191,7 @@ def sr_toplist(program_id, day):
                                 headers={"User-Agent": "Mozilla/5.0"})
         response.raise_for_status()
     except requests.RequestException as e:
-        raise NetworkError("Kunde inte hämta topplistan från Sveriges Radio.") from e
+        raise network_error("Kunde inte hämta topplistan från Sveriges Radio", e) from e
     page = response.text
 
     def text(fragment):
@@ -410,7 +434,7 @@ def stl_tracks(chart_id, year, week):
                                 headers={"User-Agent": "topplistor_sv"}, timeout=30)
         response.raise_for_status()
     except requests.RequestException as e:
-        raise NetworkError("Kunde inte hämta listan från Sverigetopplistan.") from e
+        raise network_error("Kunde inte hämta listan från Sverigetopplistan", e) from e
     page = response.text
     if "charts-list" not in page:
         # Sidan har bytt utseende, eller visar "ingen lista för vald period (ännu)".
